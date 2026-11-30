@@ -117,6 +117,8 @@ func Open(path string) (*DB, error) {
 		// Subagent spreading is on by default; the DEFAULT turns it on for
 		// every user that predates the column.
 		`ALTER TABLE user_tokens ADD COLUMN spread_subagents INTEGER NOT NULL DEFAULT 1`,
+		// '' or the GitHub file a plugin follows (internal/plugins/follow.go).
+		`ALTER TABLE plugins ADD COLUMN follow TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := sdb.Exec(alter); err != nil && !isDuplicateColumn(err) {
 			_ = sdb.Close()

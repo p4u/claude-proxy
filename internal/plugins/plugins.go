@@ -1,9 +1,9 @@
 // Package plugins stores the Claude Code plugins the proxy tells claudio to
-// load: for each, a pinned bundle (URL and SHA-256 of a zip released from the
-// content repo) and the environment its MCP servers and hooks need, secrets
-// included.
+// load: for each, a pinned bundle (URL and SHA-256 of a manifest in the content
+// repo) and the environment its MCP servers and hooks need, secrets included.
 //
-// The proxy never fetches or serves the bundle. This package owns every
+// The proxy never serves the bundle. It fetches one only to re-pin a plugin
+// that follows a GitHub branch (follow.go). This package owns every
 // validation limit; the CLI, the web UI routes and GET /v1/claudio/plugins
 // all go through it. Env values are only ever returned by ListForClient.
 package plugins
@@ -42,12 +42,14 @@ var (
 )
 
 // Meta is a plugin's bundle reference, the part PUT /api/plugins/{name} and
-// `plugins set` replace.
+// `plugins set` replace. Follow is ” for a manual pin, or the GitHub file the
+// follower re-pins the plugin to (follow.go); a manual pin clears it.
 type Meta struct {
 	Version      string
 	BundleURL    string
 	BundleSHA256 string
 	InstalledID  string
+	Follow       string
 }
 
 // Plugin is a stored plugin as admins see it: env keys, never values.
@@ -92,6 +94,11 @@ func (m Meta) Validate() error {
 	}
 	if m.InstalledID != "" && !installedRE.MatchString(m.InstalledID) {
 		return invalid("installed_id must be empty or name@marketplace ([a-z0-9-]{1,40} each)")
+	}
+	if m.Follow != "" {
+		if _, err := parseFollow(m.Follow); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -148,12 +155,12 @@ func Set(ctx context.Context, db *store.DB, name string, m Meta) error {
 		return invalid("at most %d plugins", MaxPlugins)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO plugins (name, version, bundle_url, bundle_sha256, installed_id, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO plugins (name, version, bundle_url, bundle_sha256, installed_id, follow, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(name) DO UPDATE SET version=excluded.version, bundle_url=excluded.bundle_url,
 			bundle_sha256=excluded.bundle_sha256, installed_id=excluded.installed_id,
-			updated_at=excluded.updated_at`,
-		name, m.Version, m.BundleURL, m.BundleSHA256, m.InstalledID, time.Now().Unix()); err != nil {
+			follow=excluded.follow, updated_at=excluded.updated_at`,
+		name, m.Version, m.BundleURL, m.BundleSHA256, m.InstalledID, m.Follow, time.Now().Unix()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -254,7 +261,7 @@ func List(ctx context.Context, db *store.DB) ([]Plugin, error) {
 // list reads the plugins (all when only is "") and their env keys.
 func list(ctx context.Context, db *store.DB, only string) ([]Plugin, error) {
 	rows, err := db.QueryContext(ctx, `
-		SELECT name, version, bundle_url, bundle_sha256, installed_id, enabled, updated_at
+		SELECT name, version, bundle_url, bundle_sha256, installed_id, follow, enabled, updated_at
 		FROM plugins WHERE ? = '' OR name = ? ORDER BY name`, only, only)
 	if err != nil {
 		return nil, err
@@ -265,7 +272,7 @@ func list(ctx context.Context, db *store.DB, only string) ([]Plugin, error) {
 		var p Plugin
 		var updated int64
 		if err := rows.Scan(&p.Name, &p.Version, &p.BundleURL, &p.BundleSHA256, &p.InstalledID,
-			&p.Enabled, &updated); err != nil {
+			&p.Follow, &p.Enabled, &updated); err != nil {
 			rows.Close()
 			return nil, err
 		}

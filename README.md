@@ -1029,14 +1029,18 @@ browser login, or every member who signs in can use the web UI.
 
 **Plugins.** `GET /v1/claudio/plugins` (user tokens only; admin and
 anonymous get 403; `Cache-Control: no-store`) lists the enabled plugins each
-member's claudio loads: a pinned bundle (a release zip of the content repo,
-URL and SHA-256; the proxy never downloads it) and the environment its MCP
+member's claudio loads: a pinned bundle (a manifest of the content repo, URL
+and SHA-256; the proxy never serves it) and the environment its MCP
 servers and hooks need, secrets included. Every enabled plugin's env goes to
 every active user token; disabling or deleting the user is the revocation.
 Manage them from the web UI's **Plugins** page (values are entered once and
 never shown again) or the CLI, which opens the database directly:
 
 ```bash
+# Follow a branch: re-pinned to its head every 5 minutes (commit-pinned URL)
+claude-proxy plugins follow vocdoni-internal \
+  --url https://github.com/vocdoni/skills/blob/main/manifests/vocdoni-internal.toml
+# Or pin by hand (stops following)
 claude-proxy plugins set vocdoni-internal --version 1.4.0 \
   --url https://github.com/vocdoni/skills/releases/download/v1.4.0/vocdoni-internal.zip \
   --sha256 "$(sha256sum vocdoni-internal.zip | cut -d' ' -f1)" \
@@ -1153,6 +1157,7 @@ claude-proxy users limit         <id> --tokens 1M --window 24h | --none
 
 claude-proxy plugins list
 claude-proxy plugins set         <name> --version V --url https://… --sha256 HEX [--installed-id ID]
+claude-proxy plugins follow      <name> --url https://github.com/OWNER/REPO/blob/BRANCH/PATH [--installed-id ID]
 claude-proxy plugins enable|disable|delete <name>
 claude-proxy plugins env set     <name> KEY=-… | --env-file PATH | KEY=VALUE
 claude-proxy plugins env unset   <name> KEY…

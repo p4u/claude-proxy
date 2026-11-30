@@ -22,6 +22,7 @@ import (
 	"github.com/p4u/claude-proxy/internal/codexgateway"
 	"github.com/p4u/claude-proxy/internal/creds"
 	"github.com/p4u/claude-proxy/internal/ingest"
+	"github.com/p4u/claude-proxy/internal/plugins"
 	"github.com/p4u/claude-proxy/internal/pool"
 	"github.com/p4u/claude-proxy/internal/prettylog"
 	"github.com/p4u/claude-proxy/internal/provider"
@@ -249,6 +250,7 @@ func runServe(args []string) {
 	logger.Info("weekly expiry policy configured", "mode", *expiryPolicy, "enforcement", false)
 
 	go usage.NewPoller(db, logger).Loop(ctx)
+	go plugins.FollowLoop(ctx, db, plugins.NewResolver(), logger)
 
 	proxyH := proxy.New(db, p, r, logger)
 	// Proactive Anthropic long-session rebalance: enabled by default; an

@@ -16,6 +16,7 @@ type pluginView struct {
 	BundleURL    string   `json:"bundle_url"`
 	BundleSHA256 string   `json:"bundle_sha256"`
 	InstalledID  string   `json:"installed_id"`
+	Follow       string   `json:"follow"`
 	Enabled      bool     `json:"enabled"`
 	UpdatedAt    string   `json:"updated_at"`
 	EnvKeys      []string `json:"env_keys"`
@@ -24,7 +25,7 @@ type pluginView struct {
 func viewOf(p plugins.Plugin) pluginView {
 	return pluginView{
 		Name: p.Name, Version: p.Version, BundleURL: p.BundleURL, BundleSHA256: p.BundleSHA256,
-		InstalledID: p.InstalledID, Enabled: p.Enabled, UpdatedAt: p.UpdatedAt.UTC().Format(time.RFC3339),
+		InstalledID: p.InstalledID, Follow: p.Follow, Enabled: p.Enabled, UpdatedAt: p.UpdatedAt.UTC().Format(time.RFC3339),
 		EnvKeys: p.EnvKeys,
 	}
 }

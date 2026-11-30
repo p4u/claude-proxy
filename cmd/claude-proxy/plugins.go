@@ -18,6 +18,9 @@ const pluginsUsage = `claude-proxy plugins — plugins served to claudio (local 
 
   plugins list
   plugins set <name> --version V --url https://… --sha256 HEX [--installed-id name@marketplace]
+  plugins follow <name> --url https://github.com/OWNER/REPO/blob/BRANCH/PATH [--installed-id …]
+                                             # re-pinned to the branch head every 5 minutes;
+                                             # a later "set" pins it again
   plugins enable|disable|delete <name>
   plugins env set <name> KEY=- [KEY=-…]     # values read from stdin, one line each, in order
   plugins env set <name> --env-file PATH     # KEY=VALUE lines
@@ -69,6 +72,22 @@ func runPlugins(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				return err
 			}
 			fmt.Fprintf(stdout, "%s: set to %s\n", pos[0], meta.Version)
+			return nil
+		})
+	case "follow":
+		url := fs.String("url", "", "GitHub file URL: https://github.com/OWNER/REPO/blob/BRANCH/PATH")
+		installed := fs.String("installed-id", "", "installed Claude Code plugin that makes the bundle redundant (name@marketplace)")
+		pos, err := parseInterleaved(fs, args[1:])
+		if err != nil || len(pos) != 1 || *url == "" {
+			fmt.Fprintln(stderr, "plugins follow <name> --url https://github.com/OWNER/REPO/blob/BRANCH/PATH [--installed-id ID]")
+			return 2
+		}
+		return withDB(*dbPath, stderr, func(db *store.DB) error {
+			m, err := plugins.Follow(ctx, db, plugins.NewResolver(), pos[0], *url, *installed)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(stdout, "%s: following %s, now at %s (sha256 %s)\n", pos[0], *url, m.Version, m.BundleSHA256[:12])
 			return nil
 		})
 	case "enable", "disable", "delete":
@@ -246,6 +265,9 @@ func pluginsList(ctx context.Context, db *store.DB, w io.Writer) error {
 		fmt.Fprintf(w, "%-24s  %-12s  %-3s  %-32s  %-12s  %-25s  %s\n",
 			p.Name, p.Version, on, installed, p.BundleSHA256[:12], p.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"), keys)
 		fmt.Fprintf(w, "%-24s  %s\n", "", p.BundleURL)
+		if p.Follow != "" {
+			fmt.Fprintf(w, "%-24s  following %s\n", "", p.Follow)
+		}
 	}
 	return nil
 }
