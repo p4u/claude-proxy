@@ -17,6 +17,12 @@ const CREDS = [
   { id: "cred_oa01", label: "local-openai", type: "", weight: 2, status: "active",
     provider: "custom_openai", endpoint: "http://localhost:8000/v1",
     models: [{ id: "local-model", display_name: "local-model" }] },
+  // Suspended by the proxy after repeated account-level refusals; the reason is
+  // a fixed phrase, and /enable clears it. Kept last so the per-index arrays in
+  // /usage/current and /credentials stay aligned.
+  { id: "cred_sp33", label: "max-us", type: "max", tier: "5x", weight: 5, status: "suspended",
+    status_reason: "Anthropic: organization does not allow Claude subscription (OAuth) access (org setting or past-due payment)",
+    status_since: new Date(Date.now() - 12 * 60 * 1000).toISOString() },
 ];
 
 const claudeSessions = new Set();
@@ -492,7 +498,7 @@ const DB = {
         cache_read: k(128_400_000), cache_creation: k(3_200_000),
       },
       active_conversations: 47,
-      credentials: { total: 5, active: 3, limited: 1, errored: 0 },
+      credentials: { total: 9, active: 6, limited: 1, errored: 1 },
       users_total: 4,
       avg_latency_ms: 842,
       error_rate: 0.021,
@@ -522,14 +528,15 @@ const DB = {
     }));
   },
   "/usage/current": () => {
-    // Trailing 0s are the GLM key: providers with no usage API report no
-    // percentages at all, and the frontend hides the meters for them.
-    const fives = [72, 41, 100, 18, 0, 0];
+    // Zeros mark the disabled credential and the providers with no usage API
+    // (GLM, Privatemode, local): they report no percentages, and the frontend
+    // hides the meters for them.
+    const fives = [72, 41, 100, 18, 0, 0, 0, 0, 35];
     // Team seats publish no general weekly limit: the usage API returns
     // seven_day: null, which the server reports as `unreported`.
-    const sevens = [58, 0, 92, 22, 0, 0];
+    const sevens = [58, 0, 92, 22, 0, 0, 0, 0, 40];
     const weeklyUnreported = (c) => c.type === "team";
-    const scopeds = [44, 51, 78, 15, 0, 0];
+    const scopeds = [44, 51, 78, 15, 0, 0, 0, 0, 20];
     // Score mirrors the pool: weight × room_7d^1.5 × (1 + urgency),
     // urgency = max(0, room_7d / remaining_fraction_7d − 1). Disabled creds and
     // saturated snapshots (≥100% on either window) are excluded from the share.
@@ -538,7 +545,7 @@ const DB = {
       const room5 = Math.max(0, 1 - five / 100);
       const room7 = Math.max(0, 1 - seven / 100);
       const saturated = five >= 100 || seven >= 100;
-      const active = c.status !== "disabled" && !saturated;
+      const active = c.status !== "disabled" && c.status !== "suspended" && !saturated;
       const remaining7d = (2 + i) / 7; // matches seven_day.resets_at below
       const urgency = hasUsageAPI(c) && !weeklyUnreported(c) ? Math.max(0, room7 / remaining7d - 1) : 0;
       const score = active ? c.weight * Math.pow(room7, 1.5) * (1 + urgency) : 0;
@@ -624,7 +631,7 @@ const DB = {
     const b = buckets(q, n);
     // Only credentials whose provider has a usage API ever produce history
     // rows, so a GLM key has no series at all — not a flat or zeroed one.
-    const active = CREDS.filter((c) => c.status !== "disabled" && hasUsageAPI(c));
+    const active = CREDS.filter((c) => c.status !== "disabled" && c.status !== "suspended" && hasUsageAPI(c));
     const series = active.map((c, i) => {
       const five = wave(n, 30 + i * 12, 55, i + 2).map((v) => Math.min(100, v));
       const seven = wave(n, 25 + i * 10, 45, i + 5).map((v) => Math.min(100, v));
@@ -644,7 +651,7 @@ const DB = {
   "/stats/selection": (q) => {
     const n = 60;
     const b = buckets(q, n);
-    const active = CREDS.filter((c) => c.status !== "disabled" && c.status !== "limited");
+    const active = CREDS.filter((c) => c.status !== "disabled" && c.status !== "suspended" && c.status !== "limited");
     const series = active.map((c, i) => ({
       credential_id: c.id, label: c.label,
       picks: wave(n, 6 - i, 10, i + 4, 0),
@@ -664,7 +671,8 @@ const DB = {
       endpoint: endpointOf(c), endpoint_name: endpointNameOf(c),
       endpoint_editable: !hasUsageAPI(c),
       models: c.models || [],
-      request_count: [8200, 5400, 1200, 3600, 40, 970][i], last_request_at: c.status === "disabled" ? null : now - 60 * (i + 1),
+      ...(c.status === "suspended" ? { status_reason: c.status_reason, status_since: c.status_since } : {}),
+      request_count: [8200, 5400, 1200, 3600, 40, 970, 0, 0, 260][i], last_request_at: c.status === "disabled" ? null : now - 60 * (i + 1),
       expires_at: now + 3600 * (5 - i), created_at: now - 86400 * (30 - i * 4),
       ...loginDeadlines(c, i),
     })),
@@ -975,8 +983,15 @@ window.fetch = async (input, init = {}) => {
       const c = CREDS.find((x) => x.id === decodeURIComponent(credentialAction[1]));
       if (!c) return json({ error: "not found" }, 404);
       if (method === "DELETE") CREDS.splice(CREDS.indexOf(c), 1);
-      else if (credentialAction[2] === "enable") c.status = "active";
-      else if (credentialAction[2] === "disable") c.status = "disabled";
+      else if (credentialAction[2] === "enable") {
+        c.status = "active";
+        delete c.status_reason;
+        delete c.status_since;
+      } else if (credentialAction[2] === "disable") {
+        c.status = "disabled";
+        delete c.status_reason;
+        delete c.status_since;
+      }
       else if (credentialAction[2] === "weight") c.weight = JSON.parse(init.body || "{}").weight;
       else if (credentialAction[2] === "refresh") return json({ ok: true, id: c.id, refreshed: mockRefreshes++ % 2 === 0 });
       return json({ ok: true });
@@ -1016,7 +1031,11 @@ window.fetch = async (input, init = {}) => {
       const url = preset ? preset.url : b.endpoint;
       if (!/^https?:\/\//.test(url)) return json({ error: `unknown endpoint "${b.endpoint}"` }, 400);
       c.endpoint = url;
-      if (c.status !== "disabled") c.status = "active";
+      if (c.status !== "disabled") {
+        c.status = "active";
+        delete c.status_reason;
+        delete c.status_since;
+      }
       return json({ ok: true, id: c.id, status: c.status, endpoint: url });
     }
     // Mirrors ProbeCustomHost so the unified add-modal's "Test connection"

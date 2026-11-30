@@ -25,6 +25,9 @@ const (
 	StatusExpired  Status = "expired"
 	StatusRevoked  Status = "revoked"
 	StatusDisabled Status = "disabled"
+	// StatusSuspended is set by RecordError when upstream keeps refusing the
+	// account; a generation success started after that, or an enable, clears it.
+	StatusSuspended Status = "suspended"
 )
 
 type Credential struct {
@@ -62,6 +65,11 @@ type Credential struct {
 	// RefreshExpiresAt is the login's refresh deadline: after it the token
 	// endpoint refuses the refresh token. Zero when Anthropic never reported it.
 	RefreshExpiresAt time.Time
+
+	// StatusReason and StatusSince describe a suspension. The reason is a fixed
+	// proxy phrase, never an upstream message. Zero time when not suspended.
+	StatusReason string
+	StatusSince  time.Time
 }
 
 // Model is one entry in a credential's own catalogue.
@@ -100,6 +108,16 @@ func decodeModels(raw string) []Model {
 	}
 	return ms
 }
+
+// SuspendPolicy: suspend after After consecutive counted errors of one kind
+// spanning at least MinSpan, so a burst of parallel failures cannot do it alone.
+type SuspendPolicy struct {
+	After   int
+	MinSpan time.Duration
+}
+
+// DefaultSuspendPolicy is five consecutive identical errors over two minutes.
+var DefaultSuspendPolicy = SuspendPolicy{After: 5, MinSpan: 2 * time.Minute}
 
 // SetModels replaces a credential's model catalogue.
 func SetModels(ctx context.Context, db *store.DB, id string, ms []Model) error {
@@ -330,7 +348,7 @@ const SelectCols = `id, COALESCE(label,''), COALESCE(subscription_type,''), rate
        access_token, refresh_token, expires_at, status,
        retry_after, last_success_at, last_429_at, last_request_at,
        request_count, success_count, error_count, weight, created_at,
-       refresh_expires_at`
+       refresh_expires_at, status_reason, status_since`
 
 const credSelectCols = SelectCols
 
@@ -349,7 +367,7 @@ func scanCred(rs interface {
 },
 ) (*Credential, error) {
 	c := &Credential{}
-	var exp, created, refreshExp int64
+	var exp, created, refreshExp, since int64
 	var ra, ls, l429, lreq sql.NullInt64
 	var status, prov, models string
 	if err := rs.Scan(
@@ -357,7 +375,7 @@ func scanCred(rs interface {
 		&c.AccessToken, &c.RefreshToken, &exp, &status,
 		&ra, &ls, &l429, &lreq,
 		&c.RequestCount, &c.SuccessCount, &c.ErrorCount, &c.Weight, &created,
-		&refreshExp,
+		&refreshExp, &c.StatusReason, &since,
 	); err != nil {
 		return nil, err
 	}
@@ -366,6 +384,9 @@ func scanCred(rs interface {
 	c.ExpiresAt = time.Unix(exp, 0)
 	if refreshExp > 0 {
 		c.RefreshExpiresAt = time.Unix(refreshExp, 0)
+	}
+	if since > 0 {
+		c.StatusSince = time.Unix(since, 0)
 	}
 	c.Status = Status(status)
 	c.CreatedAt = time.Unix(created, 0)
@@ -468,8 +489,14 @@ func Delete(ctx context.Context, db *store.DB, id string) error {
 	return tx.Commit()
 }
 
+// SetStatus sets a credential's status. It also clears any suspension and
+// error streak: an operator setting a status has decided what happens next, so
+// the automatic record of why it was suspended no longer applies.
 func SetStatus(ctx context.Context, db *store.DB, id string, s Status) error {
-	_, err := db.ExecContext(ctx, `UPDATE credentials SET status=? WHERE id=?`, string(s), id)
+	_, err := db.ExecContext(ctx, `UPDATE credentials
+		SET status=?, status_reason='', status_since=0,
+		    error_streak=0, error_streak_kind='', error_streak_since=0
+		WHERE id=?`, string(s), id)
 	return err
 }
 
@@ -486,6 +513,7 @@ func UpdateTokensWithSubscription(ctx context.Context, db *store.DB, id, access,
 	}
 	res, err := db.ExecContext(ctx, `UPDATE credentials
 		SET access_token=?, refresh_token=?, expires_at=?, refresh_expires_at=?, status='active',
+		    status_reason='', status_since=0, error_streak=0, error_streak_kind='', error_streak_since=0,
 		    rate_limit_tier=CASE
 		        WHEN ?<>'' THEN ?
 		        WHEN ?<>'' AND ?<>COALESCE(subscription_type,'') THEN ''
@@ -516,14 +544,21 @@ func SetSubscriptionType(ctx context.Context, db *store.DB, id, subType string) 
 	return err
 }
 
+// MarkLimited records a 429. It never changes a credential that is disabled,
+// revoked or suspended: a rate limit in flight must not revive an operator's
+// disable, nor turn a suspension into a limit the janitor would heal.
 func MarkLimited(ctx context.Context, db *store.DB, id string, retryAfter time.Time) error {
 	_, err := db.ExecContext(ctx, `
-		UPDATE credentials SET status='limited', retry_after=?, last_429_at=? WHERE id=?`,
+		UPDATE credentials SET status='limited', retry_after=?, last_429_at=?
+		WHERE id=? AND status IN ('active','limited')`,
 		retryAfter.Unix(), time.Now().Unix(), id)
 	return err
 }
 
-func MarkSuccess(ctx context.Context, db *store.DB, id string) error {
+// MarkSuccess records a 200. Only a generation request resets the streak, and
+// it lifts a suspension only if that suspension predates the request's start.
+// The second-granularity comparison is strict, so the safe direction wins ties.
+func MarkSuccess(ctx context.Context, db *store.DB, id string, generation bool, started time.Time) error {
 	now := time.Now().Unix()
 	_, err := db.ExecContext(ctx, `
 		UPDATE credentials
@@ -532,7 +567,80 @@ func MarkSuccess(ctx context.Context, db *store.DB, id string) error {
 		    retry_after=CASE WHEN status='limited' THEN NULL ELSE retry_after END,
 		    status=CASE WHEN status='limited' THEN 'active' ELSE status END
 		WHERE id=?`, now, id)
+	if err != nil || !generation {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `
+		UPDATE credentials
+		SET error_streak=0, error_streak_kind='', error_streak_since=0,
+		    status=CASE WHEN status='suspended' AND status_since<? THEN 'active' ELSE status END,
+		    status_reason=CASE WHEN status='suspended' AND status_since<? THEN '' ELSE status_reason END,
+		    status_since=CASE WHEN status='suspended' AND status_since<? THEN 0 ELSE status_since END
+		WHERE id=?`, started.Unix(), started.Unix(), started.Unix(), id)
 	return err
+}
+
+// RecordError counts an upstream error and reports whether it suspended the
+// credential; see CLAUDE.md for the streak rules. Only active or limited rows
+// trip, and reason must be a fixed phrase.
+func RecordError(ctx context.Context, db *store.DB, id, kind string, immediate bool, reason string, pol SuspendPolicy, now time.Time) (bool, error) {
+	var tripped bool
+	err := store.Retry(ctx, func() error {
+		tripped = false
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		if _, err := tx.ExecContext(ctx, `UPDATE credentials SET error_count=error_count+1 WHERE id=?`, id); err != nil {
+			return err
+		}
+		if kind == "" && !immediate {
+			return tx.Commit()
+		}
+		var streak int
+		var streakKind string
+		var since int64
+		err = tx.QueryRowContext(ctx,
+			`SELECT error_streak, error_streak_kind, error_streak_since FROM credentials WHERE id=?`, id,
+		).Scan(&streak, &streakKind, &since)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if kind != "" {
+			if kind == streakKind {
+				streak++
+			} else {
+				streak, streakKind, since = 1, kind, now.Unix()
+			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE credentials SET error_streak=?, error_streak_kind=?, error_streak_since=? WHERE id=?`,
+				streak, streakKind, since, id); err != nil {
+				return err
+			}
+		}
+		trip := immediate || (streak >= pol.After && now.Sub(time.Unix(since, 0)) >= pol.MinSpan)
+		if trip {
+			res, err := tx.ExecContext(ctx, `
+				UPDATE credentials SET status=?, status_reason=?, status_since=?
+				WHERE id=? AND status IN (?, ?)`,
+				string(StatusSuspended), reason, now.Unix(), id, string(StatusActive), string(StatusLimited))
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			tripped = n > 0
+		}
+		return tx.Commit()
+	})
+	return tripped, err
 }
 
 // MarkRequest increments request_count and updates last_request_at. Called
