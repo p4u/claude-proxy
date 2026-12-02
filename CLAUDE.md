@@ -658,7 +658,8 @@ may serve; nothing else is asked.
   heals itself, while suspension needs an operator. A pin on a limited
   OpenRouter key moves to an active OpenRouter key on its next request
   (`bindOnce`, the limited-pin move); with none active it stays. Other
-  providers keep relaying 402 untouched.
+  providers keep relaying 402 untouched. An OpenRouter 403 is likewise booked
+  once and never counts toward suspension.
 - **Credit**: `/api/usage/current` adds `credit` per OpenRouter key from
   `openrouter.Credit` (`/key`, cached 60 s per credential and key hash,
   failures remembered 60 s, 256 entries). The handler waits at most 2 s; slower

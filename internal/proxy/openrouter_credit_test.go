@@ -165,3 +165,28 @@ func TestOpenRouterOutOfCreditNeverSuspends(t *testing.T) {
 		t.Fatalf("after four 402s: status %q, errors %d; want limited with 4 errors", c.Status, c.ErrorCount)
 	}
 }
+
+// An OpenRouter 403 (moderation, key limit) is booked once and never suspends.
+func TestOpenRouter403NeverSuspends(t *testing.T) {
+	denied := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"type":"error","error":{"type":"permission_error","message":"Key limit exceeded"}}`)
+	}
+	h, db, _ := orSetup(t, denied)
+	h.Suspend = creds.SuspendPolicy{After: 2}
+	a := orKey(t, db, "sk-or-v1-a", orX)
+	msg := `{"model":"claude-or-x","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}`
+	for i := range 4 {
+		if w := orPost(h, "/v1/messages", msg, map[string]string{"X-Router-Conversation-ID": "conv-f"}); w.Code != http.StatusForbidden {
+			t.Fatalf("request %d: status %d, want the upstream 403", i+1, w.Code)
+		}
+	}
+	c, err := creds.Get(context.Background(), db, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Status != creds.StatusActive || c.ErrorCount != 4 {
+		t.Fatalf("after four 403s: status %q, errors %d; want active with 4 errors", c.Status, c.ErrorCount)
+	}
+}

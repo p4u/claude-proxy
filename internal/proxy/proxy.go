@@ -823,7 +823,10 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, body []byte, r
 			result.errorType = failure.errorType
 			// A 429 was already booked as a limit above.
 			if resp.StatusCode != http.StatusTooManyRequests {
-				h.noteUpstreamError(r.Context(), cred, up, generation && !creditBooked, resp.StatusCode, failure)
+				// An OpenRouter 403 describes the prompt (moderation) or the
+				// key's own spending limit, never an account an operator must clear.
+				streak := generation && !creditBooked && (up.ID != provider.OpenRouter || resp.StatusCode != http.StatusForbidden)
+				h.noteUpstreamError(r.Context(), cred, up, streak, resp.StatusCode, failure)
 			}
 		}
 	}()
