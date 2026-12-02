@@ -95,6 +95,8 @@ type usageCurrent struct {
 	// Metered is populated only for providers with no usage API, where it is
 	// the only usage figure available.
 	Metered *meteredUsage `json:"metered,omitempty"`
+	// Credit is an OpenRouter key's spend and limit, when a reading exists.
+	Credit *creditView `json:"credit,omitempty"`
 }
 
 // meteredByCredential sums request_log over a rolling window, per credential.
@@ -149,6 +151,8 @@ func (s *Server) handleUsageCurrent(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+
+	credits := openRouterCredits(ctx, list)
 
 	now := time.Now()
 	out := make([]usageCurrent, 0, len(list))
@@ -206,6 +210,7 @@ func (s *Server) handleUsageCurrent(w http.ResponseWriter, r *http.Request) {
 				SevenDay: metered7d[c.ID],
 			}
 		}
+		uc.Credit = credits[c.ID]
 		// Selection scoring mirrors the pool exactly, urgency included. With
 		// no snapshot the pcts are 0 and the reset unknown → rooms 1,
 		// urgency 0 → score = weight (the pool's bootstrap headroom). An

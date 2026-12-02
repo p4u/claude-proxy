@@ -214,6 +214,8 @@ func (s *Server) serveAuthenticatedAPI(w http.ResponseWriter, r *http.Request, r
 		s.handleUsers(w, r, strings.TrimPrefix(rest, "/users"))
 	case rest == "/plugins" || strings.HasPrefix(rest, "/plugins/"):
 		s.handlePlugins(w, r, strings.TrimPrefix(rest, "/plugins"))
+	case rest == "/openrouter/models" && r.Method == http.MethodGet:
+		s.handleOpenRouterModels(w, r)
 	default:
 		writeErr(w, http.StatusNotFound, "not found")
 	}
