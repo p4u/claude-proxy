@@ -98,9 +98,10 @@ Line numbers are in the tree after all tasks.
 | 8 web API | 2, 3 | internal/webui/{webui.go,creds.go,usage.go}, internal/webui/openrouter.go (new), internal/webui/openrouter_test.go (new) | 4, 5, 6, 7, 10 |
 | 9 web UI frontend | 8 | internal/webui/static/js/{providers.js,api.js,mock.js,pages/credentials.js,pages/usage.js}, internal/webui/static/css/credentials.css | 10 (and 4-7 if 8 is done) |
 | 10 CLI and TUI | 2, 3 | cmd/claude-proxy/main.go, cmd/claude-proxy/openrouter_test.go (new), internal/tui/{tui.go,update.go}, internal/tui/openrouter_test.go (new) | 4, 5, 6, 7, 8, 9 |
-| 11 docs | 1-10 | CLAUDE.md, README.md, docs/WEBUI.md | none |
+| 12 user cap on /openai/v1 | none (run after 6) | internal/proxy/userlimit.go, internal/proxy/userlimit_test.go | 7, 8, 9, 10 |
+| 11 docs | 1-10, 12 | CLAUDE.md, README.md, docs/WEBUI.md | none |
 
-Tasks 4, 5 and 6 edit the same proxy files and run strictly in order. Tasks that share no file may run in parallel in
+Execution order: 1, 2, 3, 4, 5, 6, 12, 7, 8, 9, 10, 11. Tasks 4, 5 and 6 edit the same proxy files and run strictly in order. Tasks that share no file may run in parallel in
 separate worktrees; merge them back in task order (every diff applies cleanly in that order).
 
 AC map: AC1 → 1; AC2 → 2; AC3 → 3, 8; AC4 → 4, 5; AC5 → 6; AC6 → 3, 8; AC7 → 9; AC8 → 10; AC9 → 7; AC10 → 4;
@@ -5046,16 +5047,54 @@ Step 3: commit
 
 Interfaces this task provides to later tasks: none.
 
+### Task 12: per-user cap on /openai/v1
+Model: sonnet   Repo: /home/p4u/claude-proxy   Files: internal/proxy/userlimit.go, internal/proxy/userlimit_test.go
+Goal: a user over their output-token cap is refused on `POST /openai/v1/chat/completions` as on `POST /v1/messages`
+(owner decision 2026-12-02, preflight F3). Runs after Task 6 and before Task 11; it shares no file with Tasks 1-10.
+
+Step 1: write the failing test. In `internal/proxy/userlimit_test.go`, add `TestUserLimitBlocksOpenAIChat`, built like
+`TestUserLimitBlocksOverCap` (same `mkUser` / `addUsageRow` / `identityFor` helpers and handler setup) but sending
+`POST /openai/v1/chat/completions` with body `{"model":"privatemode/glm-5.3","messages":[{"role":"user","content":"hi"}]}`
+through the handler (reuse the OpenAI-surface setup of `TestOpenAIChatThroughPrivatemode` in openaiapi_test.go for a
+routable provider). Assert: status 429; `Retry-After` set and positive; `X-Router-Reason: user-quota`; `Content-Type:
+application/json`; body decodes as `{"error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":<non-empty>}}`
+(OpenAI shape, no top-level `"type":"error"`); the fake upstream received no request; one `request_log` row with
+status 429, empty `credential_id` and `conv_id`, path `/openai/v1/chat/completions`. Add a second case: the same user
+under their cap is served (200) on that path. Keep every existing test unchanged; `TestUserLimitBlocksOverCap` must
+still see the Anthropic-shaped body on `/v1/messages`.
+Run: `go test -count=1 -run 'TestUserLimit' ./internal/proxy/`
+Expected: `--- FAIL: TestUserLimitBlocksOpenAIChat` (status 200, not 429).
+
+Step 2: implement in `internal/proxy/userlimit.go`:
+- Replace the path guard with
+  ```go
+  	openAI := r.URL.Path == OpenAIBasePath+"/chat/completions"
+  	if r.Method != http.MethodPost || (r.URL.Path != "/v1/messages" && !openAI) {
+  		return false
+  	}
+  ```
+  and update the doc comment ("Only POST /v1/messages and POST /openai/v1/chat/completions are metered …").
+- Keep the header lines (`Retry-After`, `X-Router-Reason: user-quota`) before the body is written. For `openAI`, write the
+  body with `openAIError(w, http.StatusTooManyRequests, "rate_limit_error", "rate_limit_exceeded", msg)` (it sets
+  `Content-Type` and the status); otherwise keep the existing Anthropic-shaped body exactly as today.
+- The `h.logRequest(...)` call is unchanged (it already uses `r.URL.Path`).
+Run: `go test -race -count=1 ./internal/proxy/`
+Expected: `ok  	github.com/p4u/claude-proxy/internal/proxy`
+
+Step 3: commit
+`git commit -m "fix(proxy): enforce per-user caps on the openai surface" -- internal/proxy/userlimit.go internal/proxy/userlimit_test.go`
+
+Interfaces this task provides to later tasks: none (Task 11 documents the behaviour).
+
 ## Merge and release
 <!-- Not copied into briefs; the controller executes this after the gate audit. -->
 1. Full suites on feat/openrouter-provider, from the repo root after the `export` line in Global Constraints:
    `go build ./... && go vet ./... && test -z "$(gofmt -l .)" && ~/.cache/claude-proxy/bin126/golangci-lint run --timeout=5m ./... && go test -race -count=1 ./...`
    → `0 issues.` and 19 packages `ok` (18 at base plus internal/openrouter), no `FAIL`. Plus the Task 9 browser check
    in `?mock=1` (AC7) re-run once on the final tree.
-2. Merge order: one repo. `git checkout main && git merge --no-ff feat/openrouter-provider -m "feat(proxy): openrouter provider"`
-   (feature branches land as merge commits, as for 70f7cde). Re-run step 1 on main.
-3. Live check (AC15) — owner action with the owner's key, **before the merge** and before any push. Nothing in it is
+2. Live check (AC15) — owner action with the owner's key, on feat/openrouter-provider, before any merge or push. Nothing in it is
    committed; all state lives under ~/.cache/claude-proxy/openrouter-live/:
+   (The scratch DB has no Anthropic credential; the haiku override keeps Claude Code's background calls on OpenRouter.)
    ```sh
    export GOTOOLCHAIN=go1.26.2
    D=$HOME/.cache/claude-proxy/openrouter-live; mkdir -p "$D"
@@ -5068,22 +5107,26 @@ Interfaces this task provides to later tasks: none.
    CLAUDE_PROXY_UI_PASSWORD=live "$D/claude-proxy" serve --addr 127.0.0.1:8788 --db "$D/proxy.db" &
    curl -s -H "Authorization: Bearer <user token>" http://127.0.0.1:8788/v1/models | grep -o '"claude-or-[^"]*"'
    ANTHROPIC_BASE_URL=http://127.0.0.1:8788 ANTHROPIC_AUTH_TOKEN=<user token> CLAUDE_CODE_USE_GATEWAY=1 \
-     CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1 claude -p --model 'claude-or-<kimi id>' \
-     'List the files in this directory with a tool, then say how many there are.'
+     CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1 ANTHROPIC_DEFAULT_HAIKU_MODEL='claude-or-<kimi id>' \
+     claude -p --model 'claude-or-<kimi id>' --output-format stream-json --verbose \
+     'List the files in this directory with a tool, then say how many there are.' | grep -c '"type":"tool_use"'
    curl -s http://127.0.0.1:8788/openai/v1/chat/completions -H "Authorization: Bearer <user token>" \
      -H 'Content-Type: application/json' -d '{"model":"openrouter/<kimi id>","messages":[{"role":"user","content":"Say ok"}]}'
    curl -si http://127.0.0.1:8788/openai/v1/chat/completions -H "Authorization: Bearer <user token>" \
      -H 'Content-Type: application/json' -d '{"model":"openrouter/openai/gpt-4o","messages":[{"role":"user","content":"x"}]}' | grep -i 'x-router-reason'
    ```
    Pass: the `/v1/models` list shows the two `claude-or-` IDs (and `claude-or-anthropic/claude-opus-4.5[1m]`); the
-   `claude -p` turn completes and used a tool; the chat call answers 200; the unselected model answers
+   `claude -p` turn completes and the `grep -c` prints 1 or more; `grep -o 'claude-or-[^"]*' ~/.claude.json | sort -u`
+   lists both selected models (if the Anthropic one is missing, report it: the client's picker filter dropped it); the chat call answers 200; the unselected model answers
    `404` with `X-Router-Reason: model-not-selected` (no OpenRouter charge); the web UI at `http://127.0.0.1:8788/`
    (password `live`) shows the OpenRouter card with its credit and the Credentials page shows the key with
-   *Edit models*. Then stop the server, `creds rm` the key in the scratch DB and delete `$D` (the key stays in the
+   *Edit models*. Then stop the server (`kill %1; unset OR_KEY`), `creds rm` the key in the scratch DB and delete `$D` (the key stays in the
    owner's hands only).
-4. Release: no version bump or tag; `main` → CI → `ghcr.io/p4u/claude-proxy:latest` → Watchtower.
-   **Owner OK required before:** (a) merging into main after the AC15 result is reported, and (b) `git push origin main`
-   — push = production deploy via Watchtower.
+3. **Owner OK required** (after the AC15 result is reported), then merge. One repo:
+   `git checkout main && git merge --no-ff feat/openrouter-provider -m "feat(proxy): openrouter provider"`
+   (feature branches land as merge commits, as for 70f7cde). Re-run step 1 on main.
+4. **Owner OK required**, then release: `git push origin main` — push = production deploy
+   (`main` → CI → `ghcr.io/p4u/claude-proxy:latest` → Watchtower). No version bump or tag.
 5. Post-release checks (allow ~6 min CI + up to 6 min Watchtower):
    - CI green on the merge commit (`gh run list --branch main --limit 1`).
    - On `ssh vocdoni@claude.vocdoni.net` (see the prod-access memory for the ssh flags): `docker inspect claude-proxy`
@@ -5095,4 +5138,5 @@ Interfaces this task provides to later tasks: none.
      models, `creds rm <id>` every OpenRouter credential (disabling is not enough: an old binary treats the row as an
      Anthropic subscription and its usage poller / `creds usage` send the key to api.anthropic.com), then deploy the
      old image; re-add the keys after rolling forward. If an old image ran with an active OpenRouter row, rotate
-     that key at OpenRouter.
+     that key at OpenRouter. A revert of this merge pushed to `main` is such a deploy (CI → `:latest` →
+     Watchtower, automatic): remove the OpenRouter credentials first, then push the revert.
