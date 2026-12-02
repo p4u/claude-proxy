@@ -29,6 +29,10 @@ func TestOpenRouterUnselectedModelRefused(t *testing.T) {
 	if err := creds.SetStatus(ctx, db, off.ID, creds.StatusDisabled); err != nil {
 		t.Fatal(err)
 	}
+	susp := orKey(t, db, "sk-or-v1-susp", creds.Model{ID: "only/suspended"})
+	if err := creds.SetStatus(ctx, db, susp.ID, creds.StatusSuspended); err != nil {
+		t.Fatal(err)
+	}
 	// An exhausted user still gets the 404: the selection check runs first.
 	user := mkUser(t, db, "alice", 10, 3600)
 	addUsageRow(t, db, user.ID, time.Now().Add(-time.Minute), 0, 100)
@@ -36,6 +40,7 @@ func TestOpenRouterUnselectedModelRefused(t *testing.T) {
 	for _, tc := range []struct{ path, model, kind string }{
 		{"/v1/messages", "claude-or-unselected/model", "not_found_error"},
 		{"/v1/messages", "claude-or-only/disabled", "not_found_error"},
+		{"/v1/messages", "claude-or-only/suspended", "not_found_error"},
 		{"/v1/messages/count_tokens", "claude-or-unselected/model", "not_found_error"},
 		{OpenAIBasePath + "/chat/completions", "openrouter/unselected/model", "model_not_found"},
 		{OpenAIBasePath + "/chat/completions", "claude-or-unselected/model", "model_not_found"},
@@ -73,7 +78,7 @@ func TestOpenRouterUnselectedModelRefused(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM conversations`).Scan(&bindings); err != nil {
 		t.Fatal(err)
 	}
-	if refused != 5 || bindings != 0 {
+	if refused != 6 || bindings != 0 {
 		t.Fatalf("request_log refusals = %d, bindings = %d", refused, bindings)
 	}
 }
