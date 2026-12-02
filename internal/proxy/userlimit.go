@@ -16,7 +16,8 @@ import (
 // It runs after the identity is known and BEFORE pool.Bind, so a blocked
 // request never touches a credential: no binding, no counters, no status
 // change. Only POST /v1/messages and POST /openai/v1/chat/completions are
-// metered (count_tokens is free), the admin token is exempt, and users without an active limit incur zero extra queries.
+// metered (count_tokens is free), the admin token is exempt, and users without
+// an active limit incur zero extra queries.
 //
 // Known limitation: token counts are only known once a response completes, so a
 // single large response can overshoot the cap; the NEXT request is what gets
