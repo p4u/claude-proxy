@@ -306,10 +306,7 @@ func (h *Handler) serveConfig(w http.ResponseWriter, r *http.Request) {
 		// preserving upstream ordering which is newest-first on Anthropic).
 		for _, e := range entries {
 			id, _ := e["id"].(string)
-			if !strings.HasSuffix(id, "[1m]") {
-				continue
-			}
-			fam := modelFamily(id)
+			fam := defaultFamily(id)
 			if fam == "" {
 				continue
 			}
@@ -326,6 +323,16 @@ func (h *Handler) serveConfig(w http.ResponseWriter, r *http.Request) {
 		Env:               env,
 		ModelsRefreshedAt: refreshedAtStr,
 	})
+}
+
+// defaultFamily is the family a catalogue row may be the default for: only
+// an Anthropic "[1m]" row qualifies. An aliased row (claude-or-anthropic/…)
+// also names a family, but is billed elsewhere.
+func defaultFamily(id string) string {
+	if !strings.HasSuffix(id, "[1m]") || provider.ForModel(id) != provider.Anthropic {
+		return ""
+	}
+	return modelFamily(id)
 }
 
 // modelFamily extracts the family name (fable/opus/sonnet/haiku) from a model
@@ -418,10 +425,7 @@ func pickDefaults(entries []map[string]any) map[string]bool {
 	defaults := make(map[string]bool)
 	for _, e := range entries {
 		id, _ := e["id"].(string)
-		if !strings.HasSuffix(id, "[1m]") {
-			continue
-		}
-		fam := modelFamily(id)
+		fam := defaultFamily(id)
 		if fam == "" || seen[fam] {
 			continue
 		}
