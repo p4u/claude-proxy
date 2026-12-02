@@ -175,6 +175,12 @@ func InsertKey(ctx context.Context, db *store.DB, p provider.ID, label, plan, ap
 	return insert(ctx, db, p, baseURL, nil, label, plan, apiKey, "", keyExpiry(), time.Time{}, weight, "")
 }
 
+// InsertKeyWithModels stores a static API key with the models selected for
+// it, on the provider's fixed endpoint (OpenRouter).
+func InsertKeyWithModels(ctx context.Context, db *store.DB, p provider.ID, label, apiKey string, models []Model, weight int) (*Credential, error) {
+	return insert(ctx, db, p, "", models, label, "", apiKey, "", keyExpiry(), time.Time{}, weight, "")
+}
+
 // InsertCustomKey stores a key for a custom Anthropic-compatible host, which
 // carries its own base URL and model catalogue.
 func InsertCustomKey(ctx context.Context, db *store.DB, label, apiKey, baseURL string, models []Model, weight int) (*Credential, error) {
