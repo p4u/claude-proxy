@@ -15,14 +15,15 @@ import (
 //
 // It runs after the identity is known and BEFORE pool.Bind, so a blocked
 // request never touches a credential: no binding, no counters, no status
-// change. Only POST /v1/messages is metered (count_tokens is free), the admin
-// token is exempt, and users without an active limit incur zero extra queries.
+// change. Only POST /v1/messages and POST /openai/v1/chat/completions are
+// metered (count_tokens is free), the admin token is exempt, and users without an active limit incur zero extra queries.
 //
 // Known limitation: token counts are only known once a response completes, so a
 // single large response can overshoot the cap; the NEXT request is what gets
 // blocked. The client's max_tokens is deliberately left untouched.
 func (h *Handler) enforceUserLimit(w http.ResponseWriter, r *http.Request, start time.Time, txBytes int64) bool {
-	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages" {
+	openAI := r.URL.Path == OpenAIBasePath+"/chat/completions"
+	if r.Method != http.MethodPost || (r.URL.Path != "/v1/messages" && !openAI) {
 		return false
 	}
 	id := usertoken.FromContext(r.Context())
@@ -55,20 +56,24 @@ func (h *Handler) enforceUserLimit(w http.ResponseWriter, r *http.Request, start
 		"retry_after_s", retryAfter,
 		"blocked_until", st.BlockedUntil.UTC().Format(time.RFC3339))
 
-	body, _ := json.Marshal(map[string]any{
-		"type": "error",
-		"error": map[string]any{
-			"type":    "rate_limit_error",
-			"message": msg,
-		},
-	})
-	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 	// Distinguishes a proxy-side quota block from an upstream 429; unlike the
 	// upstream case, no credential is marked limited.
 	w.Header().Set("X-Router-Reason", "user-quota")
-	w.WriteHeader(http.StatusTooManyRequests)
-	_, _ = w.Write(body)
+	if openAI {
+		openAIError(w, http.StatusTooManyRequests, "rate_limit_error", "rate_limit_exceeded", msg)
+	} else {
+		body, _ := json.Marshal(map[string]any{
+			"type": "error",
+			"error": map[string]any{
+				"type":    "rate_limit_error",
+				"message": msg,
+			},
+		})
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write(body)
+	}
 
 	// Log the blocked attempt with no credential or conversation attribution so
 	// it shows up as an error in per-user stats while contributing no usage.

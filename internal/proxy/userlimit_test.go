@@ -310,3 +310,71 @@ func TestUpstream429UnaffectedByUserLimits(t *testing.T) {
 		t.Fatalf("expected 1 limited credential, got %d", n)
 	}
 }
+
+func TestUserLimitBlocksOpenAIChat(t *testing.T) {
+	var hits int32
+	h, db, _ := privatemodeSetup(t, limitUpstream(&hits))
+	const reqBody = `{"model":"privatemode/glm-5.3","messages":[{"role":"user","content":"hi"}]}`
+	send := func(ut *usertoken.UserToken) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, OpenAIBasePath+"/chat/completions", bytes.NewReader([]byte(reqBody)))
+		req = req.WithContext(usertoken.WithIdentity(req.Context(), identityFor(ut)))
+		rw := httptest.NewRecorder()
+		h.ServeHTTP(rw, req)
+		return rw
+	}
+
+	over := mkUser(t, db, "alice", 5000, 3600)
+	addUsageRow(t, db, over.ID, time.Now().Add(-10*time.Minute), 0, 6000)
+	rw := send(over)
+
+	if rw.Code != http.StatusTooManyRequests {
+		t.Fatalf("code = %d, want 429; body=%s", rw.Code, rw.Body.String())
+	}
+	if got := rw.Header().Get("X-Router-Reason"); got != "user-quota" {
+		t.Fatalf("X-Router-Reason = %q, want user-quota", got)
+	}
+	if ra, err := strconv.Atoi(rw.Header().Get("Retry-After")); err != nil || ra < 1 {
+		t.Fatalf("Retry-After = %q (%v), want an integer >= 1", rw.Header().Get("Retry-After"), err)
+	}
+	if ct := rw.Header().Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("Content-Type = %q", ct)
+	}
+	if atomic.LoadInt32(&hits) != 0 {
+		t.Fatal("blocked request must not reach upstream")
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rw.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body is not JSON: %v (%s)", err, rw.Body.String())
+	}
+	if _, ok := body["type"]; ok {
+		t.Fatalf("OpenAI body must not carry a top-level type: %s", rw.Body.String())
+	}
+	e, _ := body["error"].(map[string]any)
+	if e["type"] != "rate_limit_error" || e["code"] != "rate_limit_exceeded" || e["message"] == "" || e["message"] == nil {
+		t.Fatalf("unexpected error shape: %s", rw.Body.String())
+	}
+
+	var n int
+	var status int
+	var cred, conv, path string
+	if err := db.QueryRow(`SELECT COUNT(*) FROM request_log WHERE user_token_id=? AND ts >= ?`,
+		over.ID, time.Now().Add(-time.Minute).Unix()).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("blocked attempt rows = %d (%v), want 1", n, err)
+	}
+	if err := db.QueryRow(`SELECT status_code, credential_id, conv_id, path FROM request_log
+		WHERE user_token_id=? AND status_code=429`, over.ID).Scan(&status, &cred, &conv, &path); err != nil {
+		t.Fatal(err)
+	}
+	if cred != "" || conv != "" || path != OpenAIBasePath+"/chat/completions" {
+		t.Fatalf("log row = %d %q %q %q", status, cred, conv, path)
+	}
+
+	under := mkUser(t, db, "bob", 5000, 3600)
+	addUsageRow(t, db, under.ID, time.Now().Add(-10*time.Minute), 0, 100)
+	if rw := send(under); rw.Code != http.StatusOK {
+		t.Fatalf("under-cap code = %d, want 200; body=%s", rw.Code, rw.Body.String())
+	}
+	if atomic.LoadInt32(&hits) != 1 {
+		t.Fatalf("upstream hits = %d, want 1", atomic.LoadInt32(&hits))
+	}
+}
