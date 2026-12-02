@@ -190,9 +190,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Account affinity is safety state, not an elective-rebalance setting:
 		// latch it even while rebalancing is disabled, before emergency binding.
 		accountBound := directSubscription && !portableRebalanceRequest(body)
+		// Haiku is Claude Code's background model on Anthropic; on another
+		// provider a model naming it is the one the user picked.
+		backgroundHaiku := prov == provider.Anthropic && strings.Contains(requestModel(body), "haiku")
 		opts := pool.RequestOptions{
 			Rebalance:    h.RebalanceSessions && directSubscription && !accountBound,
-			ObserveOnly:  r.URL.Path == "/v1/messages/count_tokens" || strings.Contains(requestModel(body), "haiku"),
+			ObserveOnly:  r.URL.Path == "/v1/messages/count_tokens" || backgroundHaiku,
 			AccountBound: accountBound,
 		}
 		if opts.Rebalance {

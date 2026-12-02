@@ -721,15 +721,19 @@ func (h *Handler) serveModels(w http.ResponseWriter, r *http.Request, start time
 	for _, p := range provider.All() {
 		// Custom hosts have no single catalogue: each credential declares its
 		// own, so they are merged from the credential list rather than fetched.
-		if p.ID == provider.Custom || p.ID == provider.CustomOpenAI {
+		// OpenRouter's is the operator's selection, stored the same way.
+		if p.ID == provider.Custom || p.ID == provider.CustomOpenAI || p.ID == provider.OpenRouter {
 			entries := customModels(list, p.ID)
 			if len(entries) == 0 {
 				continue
 			}
+			if p.Augment1M {
+				entries = augment1M(entries)
+			}
 			merged = append(merged, advertise(entries, p)...)
 			answered++
 			lastErr = nil
-			h.log.Info("models custom catalogue", "models", len(entries))
+			h.log.Info("models credential catalogue", "provider", string(p.ID), "models", len(entries))
 			continue
 		}
 		cred, perr := pickFrom(list, p.ID)
