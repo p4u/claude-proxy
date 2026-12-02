@@ -1,6 +1,6 @@
 # OpenRouter provider: design
 
-Status: audited (2026-12-02)   Class: architectural
+Status: approved (2026-12-02)   Class: architectural
 Owner decisions so far (all 2026-12-02):
 - OpenRouter becomes its own provider type. The endpoint is fixed; the operator supplies only
   an API key and picks the models to serve from OpenRouter's live catalogue.
