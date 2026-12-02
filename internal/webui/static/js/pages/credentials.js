@@ -220,9 +220,20 @@ function stat(val, label, warn = false) {
   ]);
 }
 
+// The full-width line under a suspended card: why the proxy turned it off, and
+// when. The reason is a fixed proxy phrase, inserted as text.
+function suspensionLine(c) {
+  const since = c.status_since ? `suspended ${relTime(tsOf(c.status_since))}` : "";
+  return el("div", { class: "cred-card__reason", text: [c.status_reason, since].filter(Boolean).join(" · ") });
+}
+
 function credCard(c, root) {
   const id = c.id || c.credential_id;
   const disabled = (c.status || "").toLowerCase() === "disabled";
+  const suspended = (c.status || "").toLowerCase() === "suspended";
+  const off = disabled || suspended;
+  const badge = statusBadge(c.status);
+  if (suspended) badge.title = c.status_reason || "";
   // OAuth subscriptions have a usage API; static API keys do not.
   const isKey = c.has_usage_api === false;
 
@@ -258,10 +269,10 @@ function credCard(c, root) {
       },
     ] : []),
     {
-      label: disabled ? "Enable" : "Disable",
+      label: suspended ? "Re-enable" : (disabled ? "Enable" : "Disable"),
       onClick: () => act(
-        () => api.post(`/credentials/${id}/${disabled ? "enable" : "disable"}`),
-        disabled ? "Enabled" : "Disabled",
+        () => api.post(`/credentials/${id}/${off ? "enable" : "disable"}`),
+        off ? "Enabled" : "Disabled",
         root,
       ),
     },
@@ -285,7 +296,9 @@ function credCard(c, root) {
   const lastUsed = c.last_request_at ? relTime(tsOf(c.last_request_at)) : "never";
   const expires = isKey ? "never" : (c.expires_at ? whenOf(tsOf(c.expires_at)) : "—");
 
-  return el("article", { class: "card cred-card" + (disabled ? " cred-card--disabled" : "") }, [
+  return el("article", {
+    class: "card cred-card" + (off ? " cred-card--disabled" : "") + (suspended ? " cred-card--suspended" : ""),
+  }, [
     el("div", { class: "cred-card__identity" }, [
       el("div", { class: "cred-card__label", text: c.label || "(no label)" }),
       el("div", { class: "cred-card__id", text: id }),
@@ -295,9 +308,10 @@ function credCard(c, root) {
       el("div", { class: "cred-card__type", text: typeText, title: modelIDs || typeText }),
     ]),
     el("div", { class: "cred-card__right" }, [
-      statusBadge(c.status),
+      badge,
       actionMenu(`Actions for ${c.label || id}`, items),
     ]),
+    suspended ? suspensionLine(c) : null,
     el("div", { class: "cred-card__stats" }, [
       stat(String(wt), "weight"),
       stat(compactNum(c.request_count ?? c.requests ?? 0), "requests"),

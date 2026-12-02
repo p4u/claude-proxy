@@ -138,3 +138,30 @@ func TestGLM402LeavesStatus(t *testing.T) {
 		t.Fatalf("GLM credential after a 402: %+v", got)
 	}
 }
+
+// An OpenRouter 402 rests the key and heals itself, so it is booked once and
+// never starts a suspension streak, even when the body names a billing_error
+// (the Anthropic-shaped surface) and the threshold is reached.
+func TestOpenRouterOutOfCreditNeverSuspends(t *testing.T) {
+	billing := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusPaymentRequired)
+		fmt.Fprint(w, `{"type":"error","error":{"type":"billing_error","message":"Insufficient credits"}}`)
+	}
+	h, db, _ := orSetup(t, billing)
+	h.Suspend = creds.SuspendPolicy{After: 2}
+	a := orKey(t, db, "sk-or-v1-a", orX)
+	msg := `{"model":"claude-or-x","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}`
+	for i := range 4 {
+		if w := orPost(h, "/v1/messages", msg, map[string]string{"X-Router-Conversation-ID": "conv-s"}); w.Code != http.StatusPaymentRequired {
+			t.Fatalf("request %d: status %d, want the upstream 402", i+1, w.Code)
+		}
+	}
+	c, err := creds.Get(context.Background(), db, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Status != creds.StatusLimited || c.ErrorCount != 4 {
+		t.Fatalf("after four 402s: status %q, errors %d; want limited with 4 errors", c.Status, c.ErrorCount)
+	}
+}

@@ -16,6 +16,7 @@ package provider
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 )
 
@@ -237,6 +238,12 @@ type Provider struct {
 	FixedEndpoint bool
 }
 
+// ErrorsDescribeCredential reports whether an upstream error can be blamed on
+// the credential: false for gateways that answer for their own accounts.
+func (p Provider) ErrorsDescribeCredential() bool {
+	return !p.DelegatedAuth && !p.AttestingGateway
+}
+
 // PrivatemodeSidecarURL is the bundled privatemode-proxy sidecar, reachable by
 // its Compose service name on the private network.
 const PrivatemodeSidecarURL = "http://privatemode-proxy:8080"
@@ -435,6 +442,19 @@ func GatewayAuthFailure(p ID, body []byte) (string, bool) {
 		return "", false
 	}
 	return msg, true
+}
+
+// AccountFailure recognises an account-wide refusal, such as Anthropic's org
+// OAuth block, by its message. It returns fixed strings, never the upstream text.
+func AccountFailure(p ID, status int, body []byte) (code, reason string, ok bool) {
+	if p != Anthropic || (status != http.StatusUnauthorized && status != http.StatusForbidden) {
+		return "", "", false
+	}
+	if !strings.Contains(string(body), "OAuth authentication is currently not allowed for this organization") {
+		return "", "", false
+	}
+	return "org_oauth_disabled",
+		"Anthropic: organization does not allow Claude subscription (OAuth) access (org setting or past-due payment)", true
 }
 
 // Default is the provider assumed for credentials and requests that name none.
