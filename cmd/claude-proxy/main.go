@@ -22,6 +22,7 @@ import (
 	"github.com/p4u/claude-proxy/internal/codexgateway"
 	"github.com/p4u/claude-proxy/internal/creds"
 	"github.com/p4u/claude-proxy/internal/ingest"
+	"github.com/p4u/claude-proxy/internal/openrouter"
 	"github.com/p4u/claude-proxy/internal/plugins"
 	"github.com/p4u/claude-proxy/internal/pool"
 	"github.com/p4u/claude-proxy/internal/prettylog"
@@ -56,6 +57,10 @@ Usage:
   claude-proxy creds add-key       --provider glm|mimo|privatemode [--endpoint sgp|https://…]
                                    [--key KEY] [--label NAME] [--plan TIER] [--weight N]
                                                  # omit --key to read it from stdin
+  claude-proxy creds add-key       --provider openrouter --model ID [--model ID]...
+                                   [--key KEY] [--label NAME] [--weight N]
+                                                 # fixed endpoint; models from openrouter-models
+  claude-proxy creds openrouter-models [--search TEXT]   # OpenRouter models with tool calling
   claude-proxy creds update <id>   --from FILE   # replace tokens from a fresh login
   claude-proxy creds export        [--db PATH]   # JSONL to stdout
   claude-proxy creds import-bulk   [--db PATH]   # JSONL from stdin
@@ -421,7 +426,7 @@ func runTUI(args []string) {
 
 func runCreds(args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "creds: missing subcommand (import|add-key|add-custom|set-endpoint|update|export|import-bulk|list|usage|usage-history|disable|enable|rm|refresh|set-weight)")
+		fmt.Fprintln(os.Stderr, "creds: missing subcommand (import|add-key|openrouter-models|add-custom|set-endpoint|update|export|import-bulk|list|usage|usage-history|disable|enable|rm|refresh|set-weight)")
 		os.Exit(2)
 	}
 	ctx := context.Background()
@@ -430,6 +435,8 @@ func runCreds(args []string) {
 		credsImport(ctx, args[1:])
 	case "add-key":
 		credsAddKey(ctx, args[1:])
+	case "openrouter-models":
+		credsOpenRouterModels(ctx, args[1:])
 	case "set-endpoint":
 		credsSetEndpoint(ctx, args[1:])
 	case "add-custom":
@@ -509,43 +516,120 @@ func credsUpdate(ctx context.Context, args []string) {
 		c.ID, c.Label, c.SubscriptionType, string(c.Status), c.ExpiresAt.Format(time.RFC3339))
 }
 
-// credsAddKey adds a static API-key credential (currently GLM). OAuth
-// subscriptions keep using `creds import` with a .credentials.json.
+// credsAddKey adds a static API-key credential (GLM, MiMo, Privatemode or
+// OpenRouter). OAuth subscriptions keep using `creds import`.
 func credsAddKey(ctx context.Context, args []string) {
-	fs := flag.NewFlagSet("creds add-key", flag.ExitOnError)
+	if code := addKey(ctx, args, os.Stdin, os.Stdout, os.Stderr); code != 0 {
+		os.Exit(code)
+	}
+}
+
+// addKey is credsAddKey with its streams injected; it returns the exit code.
+func addKey(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("creds add-key", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	dbPath := fs.String("db", "./proxy.db", "sqlite database path")
-	prov := fs.String("provider", string(provider.GLM), "provider id (glm, mimo or privatemode)")
+	prov := fs.String("provider", string(provider.GLM), "provider id (glm, mimo, privatemode or openrouter)")
 	key := fs.String("key", "", "API key (omit to read from stdin)")
 	label := fs.String("label", "", "display label (defaults to the provider id)")
 	plan := fs.String("plan", "", "plan tier label, e.g. lite|pro|max (display only)")
 	endpoint := fs.String("endpoint", "", "endpoint name (e.g. sgp|ams|cn) or full https:// URL; empty = provider default")
 	weight := fs.Int("weight", 0, "selection weight (0 = provider default)")
-	_ = fs.Parse(args)
+	var models multiFlag
+	fs.Var(&models, "model", "OpenRouter model ID to serve (repeatable; --provider openrouter only)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	p := provider.ID(*prov)
+	if p == provider.OpenRouter && strings.TrimSpace(*endpoint) != "" {
+		fmt.Fprintf(stderr, "add-key: %s has a fixed endpoint\n", provider.Get(p).Name)
+		return 2
+	}
+	if p != provider.OpenRouter && len(models) > 0 {
+		fmt.Fprintln(stderr, "add-key: --model is only for --provider openrouter")
+		return 2
+	}
 
 	apiKey := strings.TrimSpace(*key)
 	if apiKey == "" {
 		// Reading from stdin keeps the key out of the shell history and out of
 		// the process list, where a --key flag would be visible to any local
 		// user via `ps`.
-		raw, err := io.ReadAll(os.Stdin)
+		raw, err := io.ReadAll(stdin)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "add-key: read stdin: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "add-key: read stdin: %v\n", err)
+			return 1
 		}
 		apiKey = strings.TrimSpace(string(raw))
 	}
 
-	db := openDB(*dbPath)
+	db, err := store.Open(*dbPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "open db %s: %v\n", *dbPath, err)
+		return 1
+	}
 	defer db.Close()
 
-	fmt.Fprintf(os.Stderr, "verifying key with %s...\n", provider.Get(provider.ID(*prov)).Name)
-	c, err := ingest.ImportKey(ctx, db, provider.ID(*prov), *label, *plan, apiKey, *endpoint, *weight)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "add-key: %v\n", err)
-		os.Exit(1)
+	fmt.Fprintf(stderr, "verifying key with %s...\n", provider.Get(p).Name)
+	if p == provider.OpenRouter {
+		c, warning, err := ingest.ImportOpenRouterKey(ctx, db, *label, apiKey, models, *weight)
+		if err != nil {
+			fmt.Fprintf(stderr, "add-key: %v\n", err)
+			return 1
+		}
+		if warning != "" {
+			fmt.Fprintf(stderr, "warning: %s\n", warning)
+		}
+		fmt.Fprintf(stdout, "added %s  provider=%s  label=%s  endpoint=%s  weight=%d  models=%d\n",
+			c.ID, c.Provider, c.Label, provider.ResolveBaseURL(c.Provider, c.BaseURL), c.Weight, len(c.Models))
+		return 0
 	}
-	fmt.Printf("added %s  provider=%s  label=%s  endpoint=%s  weight=%d\n",
+	c, err := ingest.ImportKey(ctx, db, p, *label, *plan, apiKey, *endpoint, *weight)
+	if err != nil {
+		fmt.Fprintf(stderr, "add-key: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "added %s  provider=%s  label=%s  endpoint=%s  weight=%d\n",
 		c.ID, c.Provider, c.Label, provider.ResolveBaseURL(c.Provider, c.BaseURL), c.Weight)
+	return 0
+}
+
+// credsOpenRouterModels lists OpenRouter's tool-capable models, the IDs that
+// creds add-key --provider openrouter --model accepts.
+func credsOpenRouterModels(ctx context.Context, args []string) {
+	if code := openRouterModels(ctx, args, os.Stdout, os.Stderr); code != 0 {
+		os.Exit(code)
+	}
+}
+
+// openRouterModels is credsOpenRouterModels with its streams injected.
+func openRouterModels(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("creds openrouter-models", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	search := fs.String("search", "", "show only models whose ID or name contains TEXT")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	list, err := openrouter.Catalogue(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "openrouter-models: %v\n", err)
+		return 1
+	}
+	needle := strings.ToLower(strings.TrimSpace(*search))
+	fmt.Fprintf(stdout, "%-56s  %9s  %8s  %10s  %10s\n", "ID", "CONTEXT", "OUTPUT", "$IN/MTOK", "$OUT/MTOK")
+	for _, m := range list {
+		if needle != "" && !strings.Contains(strings.ToLower(m.ID), needle) && !strings.Contains(strings.ToLower(m.Name), needle) {
+			continue
+		}
+		fmt.Fprintf(stdout, "%-56s  %9d  %8d  %10.2f  %10.2f\n", m.ID, m.ContextLength, m.MaxOutput, m.PromptPrice, m.CompletionPrice)
+	}
+	return 0
 }
 
 // credsAddCustom probes an arbitrary Anthropic-compatible host and adds it.
