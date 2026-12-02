@@ -8,8 +8,9 @@ const PROVIDERS = {
   codex: { name: "OpenAI Codex", mark: "O", color: "#10a37f", order: 3, description: "Codex subscriptions · account quota windows" },
   gemini: { name: "Google Gemini", mark: "✦", color: "#5286ee", order: 4, description: "Gemini subscriptions · shared model quota" },
   privatemode: { name: "Privatemode", mark: "PM", color: "#3a9d7a", order: 5, description: "Confidential inference · attested, end-to-end encrypted · proxy-metered usage" },
-  custom: { name: "Custom Anthropic", mark: "</>", color: "#9a79c7", order: 6, description: "Anthropic-compatible hosts · proxy-metered usage" },
-  custom_openai: { name: "Custom OpenAI", mark: "</>", color: "#699cae", order: 7, description: "OpenAI-compatible hosts · proxy-metered usage" },
+  openrouter: { name: "OpenRouter", mark: "OR", color: "#6d6ff2", order: 6, description: "OpenRouter keys · credit and proxy-metered usage" },
+  custom: { name: "Custom Anthropic", mark: "</>", color: "#9a79c7", order: 7, description: "Anthropic-compatible hosts · proxy-metered usage" },
+  custom_openai: { name: "Custom OpenAI", mark: "</>", color: "#699cae", order: 8, description: "OpenAI-compatible hosts · proxy-metered usage" },
 };
 
 export function providerInfo(id = "anthropic") {

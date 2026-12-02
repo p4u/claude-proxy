@@ -104,9 +104,37 @@ function renderCharts(wrap, scopedLabel) {
   selectionChart(grid, win);
 }
 
+// usd formats dollars: whole amounts bare ("$100"), others to the cent.
+function usd(v) {
+  const n = Number(v) || 0;
+  return "$" + (Number.isInteger(n) ? String(n) : n.toFixed(2));
+}
+
+// creditRow shows an OpenRouter key's spend. A key with a limit gets a meter
+// filled to spend / limit; one without gets the same row with no bar, since
+// there is nothing to fill against.
+function creditRow(c) {
+  const expires = c.expires_at
+    ? "expires " + new Date(c.expires_at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })
+    : null;
+  if (c.limit_usd != null && c.limit_usd > 0) {
+    const used = (Number(c.usage_usd) || 0) / c.limit_usd * 100;
+    const detail = `${usd(c.usage_usd)} of ${usd(c.limit_usd)}` + (c.limit_reset ? ` · resets ${c.limit_reset}` : "");
+    return meter({ label: "Credit", value: used, resets: [detail, expires].filter(Boolean).join(" · ") });
+  }
+  return el("div", { class: "metered" }, [
+    el("div", { class: "meter__top" }, [
+      el("span", { class: "meter__label", text: "Credit" }),
+      el("span", { class: "meter__pct", text: `${usd(c.usage_usd)} spent · ${usd(c.usage_weekly_usd)} this week` }),
+    ]),
+    expires ? el("div", { class: "metered__break", text: expires }) : null,
+  ]);
+}
+
 // meteredRows renders observed token usage in the same slot the utilization
-// meters occupy, so the card reads consistently across providers.
-function meteredRows(m) {
+// meters occupy, so the card reads consistently across providers. An
+// OpenRouter key's credit, when read, comes first.
+function meteredRows(m, credit) {
   const w = (label, d) => {
     d = d || {};
     const total = (d.input_tokens || 0) + (d.output_tokens || 0) +
@@ -122,6 +150,7 @@ function meteredRows(m) {
     ]);
   };
   return el("div", { class: "sub-card__meters" }, [
+    credit ? creditRow(credit) : null,
     w("5-hour window", m?.five_hour),
     w("7-day window", m?.seven_day),
   ]);
@@ -163,12 +192,14 @@ function subCard(r) {
     // observed, and there is no bar — there is no published allowance to fill
     // against, and inventing one would read as authoritative when it is not.
     noUsageAPI
-      ? meteredRows(r.metered)
+      ? meteredRows(r.metered, r.credit)
       : el("div", { class: "sub-card__meters" }, quotaMeters(r, five, seven, scoped)),
     sel ? selectionRow(sel) : null,
-    el("div", { class: "sub-card__foot", text: noUsageAPI
-      ? "metered by this proxy — no quota API upstream"
-      : (r.captured_at ? `snapshot ${relTime(tsOf(r.captured_at))}` : "no snapshot yet") }),
+    el("div", { class: "sub-card__foot", text: r.credit
+      ? `credit read from OpenRouter ${relTime(tsOf(r.credit.checked_at))} · tokens metered by this proxy`
+      : noUsageAPI
+        ? "metered by this proxy — no quota API upstream"
+        : (r.captured_at ? `snapshot ${relTime(tsOf(r.captured_at))}` : "no snapshot yet") }),
   ]);
 }
 
