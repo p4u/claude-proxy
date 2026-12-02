@@ -123,6 +123,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// OpenRouter serves only the models an operator selected; anything else
+	// is refused here, before metering and before any credential is bound.
+	if needsSticky(r) && providerFor(r, body) == provider.OpenRouter {
+		list, lerr := creds.List(r.Context(), h.db)
+		if lerr != nil {
+			http.Error(w, "proxy: "+lerr.Error(), http.StatusBadGateway)
+			return
+		}
+		if !openRouterSelected(list, stripPickerAlias(provider.WireModel(requestedModel))) {
+			h.refuseUnselected(w, r, start, requestedModel, int64(len(body)))
+			return
+		}
+	}
+
 	// Per-user usage cap: checked before any credential is bound so a blocked
 	// request never touches credential state (see userlimit.go).
 	if h.enforceUserLimit(w, r, start, int64(len(body))) {
