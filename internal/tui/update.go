@@ -174,9 +174,9 @@ func (m *model) handleCredKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "p": // import a new credential by pasting JSON
 		m.startPaste()
 		return m, nil
-	case "k": // add a static API-key credential (GLM / MiMo / Privatemode)
+	case "k": // add a static API-key credential (GLM / MiMo / Privatemode / OpenRouter)
 		m.pendingProvider = ""
-		m.startInput(inputAPIKeyProvider, "Provider [glm|mimo|privatemode] (blank = detect from key): ", "")
+		m.startInput(inputAPIKeyProvider, "Provider [glm|mimo|privatemode|openrouter] (blank = detect from key): ", "")
 		return m, nil
 	}
 
@@ -281,6 +281,8 @@ func (m *model) resetInput() {
 	m.paste.Reset()
 	m.pendingID, m.pendingFile, m.pendingLabel, m.pendingJSON = "", "", "", ""
 	m.pendingProvider = ""
+	m.pendingModels = nil
+	m.input.CharLimit = 256
 }
 
 func (m *model) submitInput() (tea.Model, tea.Cmd) {
@@ -333,11 +335,11 @@ func (m *model) submitInput() (tea.Model, tea.Cmd) {
 		return m, m.importCred(file, label)
 	case inputAPIKeyProvider:
 		switch p := provider.ID(strings.ToLower(val)); p {
-		case "", provider.GLM, provider.MiMo, provider.Privatemode:
+		case "", provider.GLM, provider.MiMo, provider.Privatemode, provider.OpenRouter:
 			m.pendingProvider = p
 		default:
 			m.resetInput()
-			m.status, m.isErr = "unknown provider "+val+" — use glm, mimo or privatemode", true
+			m.status, m.isErr = "unknown provider "+val+" — use glm, mimo, privatemode or openrouter", true
 			return m, nil
 		}
 		m.startInput(inputAPIKey, "API key: ", "")
@@ -350,16 +352,42 @@ func (m *model) submitInput() (tea.Model, tea.Cmd) {
 		m.pendingJSON = val // reused as the pending secret between steps
 		p := m.pendingProvider
 		if p == "" {
-			// Inferred from the key's own prefix: MiMo Token Plan keys start
-			// with "tp-", Z.AI keys do not. Privatemode keys carry no marker,
-			// so they must be named in the previous step.
-			p = provider.GLM
-			if strings.HasPrefix(val, "tp-") || strings.HasPrefix(val, "sk-") {
+			// Inferred from the key's own prefix: OpenRouter keys start with
+			// "sk-or-", MiMo Token Plan keys with "tp-" or "sk-", Z.AI keys
+			// with neither. Privatemode keys carry no marker, so they must be
+			// named in the previous step.
+			switch {
+			case strings.HasPrefix(val, "sk-or-"):
+				p = provider.OpenRouter
+			case strings.HasPrefix(val, "tp-") || strings.HasPrefix(val, "sk-"):
 				p = provider.MiMo
+			default:
+				p = provider.GLM
 			}
 		}
 		m.pendingProvider = p
+		if p == provider.OpenRouter {
+			// The endpoint is fixed; the models are what the operator picks.
+			m.startInput(inputAPIKeyModels, "OpenRouter model IDs, comma-separated (see creds openrouter-models): ", "")
+			m.input.CharLimit = 4096
+			return m, nil
+		}
 		m.startInput(inputAPIKeyEndpoint, endpointPrompt(p), "")
+		return m, nil
+	case inputAPIKeyModels:
+		var ids []string
+		for _, id := range strings.Split(val, ",") {
+			if id = strings.TrimSpace(id); id != "" {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) == 0 {
+			m.status, m.isErr = "at least one model ID is required", true
+			return m, nil
+		}
+		m.pendingModels = ids
+		m.input.CharLimit = 256
+		m.startInput(inputAPIKeyLabel, "Label (blank = provider name): ", "")
 		return m, nil
 	case inputAPIKeyEndpoint:
 		m.pendingLabel = val // endpoint choice, carried to the next step
@@ -367,10 +395,13 @@ func (m *model) submitInput() (tea.Model, tea.Cmd) {
 		return m, nil
 	case inputAPIKeyLabel:
 		key, endpoint, label := m.pendingJSON, m.pendingLabel, val
-		p := m.pendingProvider
+		p, models := m.pendingProvider, m.pendingModels
 		m.resetInput()
 		m.busy = true
 		m.status = "verifying API key…"
+		if p == provider.OpenRouter {
+			return m, m.addOpenRouterKey(key, label, models)
+		}
 		return m, m.addKeyCred(p, key, label, endpoint)
 	case inputEditEndpoint:
 		id := m.pendingID
@@ -479,6 +510,23 @@ func (m *model) addKeyCred(p provider.ID, apiKey, label, endpoint string) tea.Cm
 			return actionDoneMsg{err: fmt.Errorf("add key: %w", err)}
 		}
 		return actionDoneMsg{msg: fmt.Sprintf("added %s (%s, %s)", c.ID, c.Label, c.Provider)}
+	}
+}
+
+// addOpenRouterKey verifies an OpenRouter key at /key and stores it with
+// its models, resolved against OpenRouter's catalogue.
+func (m *model) addOpenRouterKey(apiKey, label string, models []string) tea.Cmd {
+	db := m.db
+	return func() tea.Msg {
+		c, warning, err := ingest.ImportOpenRouterKey(context.Background(), db, label, apiKey, models, 0)
+		if err != nil {
+			return actionDoneMsg{err: fmt.Errorf("add key: %w", err)}
+		}
+		msg := fmt.Sprintf("added %s (%s, %s, %d models)", c.ID, c.Label, c.Provider, len(c.Models))
+		if warning != "" {
+			msg += " — warning: " + warning
+		}
+		return actionDoneMsg{msg: msg}
 	}
 }
 

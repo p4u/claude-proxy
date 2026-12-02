@@ -16,6 +16,7 @@ import (
 
 	"github.com/p4u/claude-proxy/internal/codexgateway"
 	"github.com/p4u/claude-proxy/internal/creds"
+	"github.com/p4u/claude-proxy/internal/openrouter"
 	"github.com/p4u/claude-proxy/internal/pool"
 	"github.com/p4u/claude-proxy/internal/provider"
 	"github.com/p4u/claude-proxy/internal/router"
@@ -129,6 +130,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// OpenRouter serves only the models an operator selected; anything else
+	// is refused here, before metering and before any credential is bound.
+	if needsSticky(r) && providerFor(r, body) == provider.OpenRouter {
+		list, lerr := creds.List(r.Context(), h.db)
+		if lerr != nil {
+			http.Error(w, "proxy: "+lerr.Error(), http.StatusBadGateway)
+			return
+		}
+		if !openRouterSelected(list, stripPickerAlias(provider.WireModel(requestedModel))) {
+			h.refuseUnselected(w, r, start, requestedModel, int64(len(body)))
+			return
+		}
+	}
+
 	// Per-user usage cap: checked before any credential is bound so a blocked
 	// request never touches credential state (see userlimit.go).
 	if h.enforceUserLimit(w, r, start, int64(len(body))) {
@@ -196,9 +211,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Account affinity is safety state, not an elective-rebalance setting:
 		// latch it even while rebalancing is disabled, before emergency binding.
 		accountBound := directSubscription && !portableRebalanceRequest(body)
+		// Haiku is Claude Code's background model on Anthropic; on another
+		// provider a model naming it is the one the user picked.
+		backgroundHaiku := prov == provider.Anthropic && strings.Contains(requestModel(body), "haiku")
 		opts := pool.RequestOptions{
 			Rebalance:    h.RebalanceSessions && directSubscription && !accountBound,
-			ObserveOnly:  r.URL.Path == "/v1/messages/count_tokens" || strings.Contains(requestModel(body), "haiku"),
+			ObserveOnly:  r.URL.Path == "/v1/messages/count_tokens" || backgroundHaiku,
 			AccountBound: accountBound,
 		}
 		if opts.Rebalance {
@@ -715,6 +733,9 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, body []byte, r
 		}
 	}
 
+	// creditBooked marks an OpenRouter 402 already booked as out of credit: it
+	// rests the key and heals itself, so it must not start a suspension streak.
+	creditBooked := false
 	if resp.StatusCode == http.StatusTooManyRequests {
 		retryAt, retrySource := parseRetryAfter(resp.Header.Get("Retry-After"))
 		retryIn := time.Until(retryAt).Round(time.Second)
@@ -743,6 +764,16 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, body []byte, r
 				"rl_requests_reset", resp.Header.Get("Anthropic-Ratelimit-Requests-Reset"),
 			)
 		}()
+	} else if resp.StatusCode == http.StatusPaymentRequired && up.ID == provider.OpenRouter && r.Method == http.MethodPost &&
+		(r.URL.Path == "/v1/messages" || r.URL.Path == OpenAIBasePath+"/chat/completions") {
+		// Out of credit. OpenRouter also sends 402 for one request costing
+		// more than what is left; the key is nearly empty either way.
+		retryAt := time.Now().Add(openRouterCreditCooldown)
+		_ = creds.MarkLimited(r.Context(), h.db, cred.ID, retryAt)
+		openrouter.Forget(cred.ID)
+		creditBooked = true
+		h.log.Warn("upstream 402; marked credential limited",
+			"cred", cred.ID, "label", cred.Label, "retry_after", retryAt.Format(time.RFC3339))
 	} else if resp.StatusCode == http.StatusOK {
 		_ = creds.MarkSuccess(r.Context(), h.db, cred.ID, generation, started)
 	}
@@ -792,7 +823,10 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, body []byte, r
 			result.errorType = failure.errorType
 			// A 429 was already booked as a limit above.
 			if resp.StatusCode != http.StatusTooManyRequests {
-				h.noteUpstreamError(r.Context(), cred, up, generation, resp.StatusCode, failure)
+				// An OpenRouter 403 describes the prompt (moderation) or the
+				// key's own spending limit, never an account an operator must clear.
+				streak := generation && !creditBooked && (up.ID != provider.OpenRouter || resp.StatusCode != http.StatusForbidden)
+				h.noteUpstreamError(r.Context(), cred, up, streak, resp.StatusCode, failure)
 			}
 		}
 	}()

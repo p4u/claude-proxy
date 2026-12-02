@@ -101,6 +101,9 @@ func ImportKey(ctx context.Context, db *store.DB, p provider.ID, label, plan, ap
 	if p == provider.Codex || p == provider.Gemini {
 		return nil, fmt.Errorf("%s subscriptions are managed through OAuth", provider.Get(p).Name)
 	}
+	if p == provider.OpenRouter {
+		return nil, fmt.Errorf("%s keys are added with their model selection — use the OpenRouter flow", provider.Get(p).Name)
+	}
 
 	dup, err := creds.HasAccessToken(ctx, db, apiKey)
 	if err != nil {
@@ -149,6 +152,9 @@ func UpdateKeyEndpoint(ctx context.Context, db *store.DB, id, endpoint string) (
 	}
 	if provider.Get(p).Refreshable {
 		return nil, fmt.Errorf("%s credentials are OAuth and have a fixed endpoint", provider.Get(p).Name)
+	}
+	if provider.Get(p).FixedEndpoint {
+		return nil, fmt.Errorf("%s has a fixed endpoint", provider.Get(p).Name)
 	}
 
 	baseURL, err := provider.ResolveEndpoint(p, endpoint)
@@ -530,6 +536,9 @@ func ImportCustomHost(ctx context.Context, db *store.DB, label, baseURL, apiKey 
 	if len(p.Models) == 0 {
 		return nil, p, fmt.Errorf("no models discovered; supply at least one model name")
 	}
+	if err := CheckCustomModelAliases(provider.Custom, p.Models); err != nil {
+		return nil, p, err
+	}
 	if apiKey != "" {
 		dup, err := creds.HasAccessToken(ctx, db, apiKey)
 		if err != nil {
@@ -560,6 +569,9 @@ func ImportCustomOpenAIHost(ctx context.Context, db *store.DB, label, baseURL, a
 	}
 	if len(p.Models) == 0 {
 		return nil, p, fmt.Errorf("no models discovered; supply at least one model name")
+	}
+	if err := CheckCustomModelAliases(provider.CustomOpenAI, p.Models); err != nil {
+		return nil, p, err
 	}
 	if apiKey != "" {
 		dup, err := creds.HasAccessToken(ctx, db, apiKey)

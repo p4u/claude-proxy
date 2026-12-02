@@ -43,9 +43,12 @@ func openAIModelID(p provider.ID, native string) string { return string(p) + "/"
 // with either client.
 func openAIRoute(list []*creds.Credential, model string) (provider.ID, string, customMatch, bool) {
 	model = strings.TrimSpace(model)
-	if pfx, rest, found := strings.Cut(model, "/"); found && rest != "" {
+	// The <provider>/<model> form applies only when a registry provider ID
+	// precedes the first "/": OpenRouter's own IDs (vendor/model) and some
+	// custom models contain slashes and route through the lookups below.
+	if pfx, rest, found := strings.Cut(model, "/"); found && rest != "" && provider.Valid(provider.ID(strings.ToLower(pfx))) {
 		p := provider.ID(strings.ToLower(pfx))
-		if !provider.Valid(p) || !provider.Get(p).OpenAIChat {
+		if !provider.Get(p).OpenAIChat {
 			return "", "", customMatch{}, false
 		}
 		if p == provider.CustomOpenAI {
@@ -151,6 +154,10 @@ func (h *Handler) serveOpenAIChat(w http.ResponseWriter, r *http.Request, start 
 	if !ok {
 		openAIError(w, http.StatusNotFound, "invalid_request_error", "model_not_found",
 			"proxy: model "+requested+" is not served by the OpenAI-compatible API; see GET "+OpenAIBasePath+"/models")
+		return
+	}
+	if prov == provider.OpenRouter && !openRouterSelected(list, wire) {
+		h.refuseUnselected(w, r, start, requested, int64(len(body)))
 		return
 	}
 	if h.enforceUserLimit(w, r, start, int64(len(body))) {

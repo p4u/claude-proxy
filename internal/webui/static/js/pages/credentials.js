@@ -151,8 +151,8 @@ async function loadEndpoints() {
 }
 
 const PROVIDER_LABELS = {
-  anthropic: "Anthropic", glm: "GLM", mimo: "MiMo", privatemode: "Privatemode", custom: "Custom Anthropic",
-  custom_openai: "Custom OpenAI", codex: "OpenAI Codex", gemini: "Google Gemini",
+  anthropic: "Anthropic", glm: "GLM", mimo: "MiMo", privatemode: "Privatemode", openrouter: "OpenRouter",
+  custom: "Custom Anthropic", custom_openai: "Custom OpenAI", codex: "OpenAI Codex", gemini: "Google Gemini",
 };
 function providerLabel(id) {
   return PROVIDER_LABELS[id] || id || "Anthropic";
@@ -249,6 +249,10 @@ function credCard(c, root) {
     ...(c.provider === "custom" || c.provider === "custom_openai" ? [{
       label: "Edit models",
       onClick: () => editModelsModal(c, root),
+    }] : []),
+    ...(c.provider === "openrouter" ? [{
+      label: "Edit models",
+      onClick: () => openRouterModelsModal(c, root),
     }] : []),
     ...(!isKey ? [
       {
@@ -586,6 +590,12 @@ const KINDS = {
     endpointHelp: "The privatemode-proxy sidecar, not api.privatemode.ai — only the sidecar attests the deployment and encrypts prompts.",
     plan: true,
   },
+  openrouter: {
+    label: "OpenRouter",
+    blurb: "An OpenRouter API key, billed per token from its credit. Only the models ticked below are offered and served; non-Anthropic models depend on OpenRouter's translation for Claude Code.",
+    keyHelp: "From openrouter.ai → Keys. Checked against OpenRouter's key endpoint, which spends nothing, before it is stored.",
+    openRouter: true,
+  },
   custom: {
     label: "Custom Anthropic API Host",
     blurb: "Any endpoint speaking the Anthropic Messages API — a self-hosted model, a gateway, another vendor.",
@@ -728,6 +738,12 @@ function addCredentialModal(root) {
   const modelsRow = field("Models", models,
     "Left blank, the host is asked what it serves. Append [ctx] or [ctx/max_output] per model to declare context sizes the host doesn't publish itself — accepts 262000, 262k, 1M, etc. Claude Code uses these for its context management.");
   const planRow = field("Plan", plan, "Display only — it does not affect routing.");
+  // The OpenRouter picker loads OpenRouter's catalogue, so it is built only
+  // when that type is chosen.
+  const orSlot = el("div", { class: "or-picker-slot" });
+  const orRow = field("Models", orSlot,
+    "Tick the models this key serves. They appear in Claude Code's /model picker as claude-or-<id> and on the OpenAI API as openrouter/<id>.");
+  let orPicker = null;
 
   const advanced = el("details", { class: "form-adv" }, [
     el("summary", { text: "Advanced" }),
@@ -758,7 +774,7 @@ function addCredentialModal(root) {
   };
 
   const body = el("div", { class: "form" }, [
-    kindRow, method.root, claudeFlow.root, endpointRow, keyRow, jsonRow, modelsRow, advanced, probe.root,
+    kindRow, method.root, claudeFlow.root, endpointRow, keyRow, jsonRow, modelsRow, orRow, advanced, probe.root,
     ...Object.values(flows).map((f) => f.root), err,
   ]);
 
@@ -812,6 +828,18 @@ function addCredentialModal(root) {
           models: models.value.split(",").map(parseModelSpec).filter(Boolean),
           weight: Number(weight.value) || 0,
         });
+      } else if (k === "openrouter") {
+        if (!key.value.trim()) throw new Error("Enter the API key.");
+        const ids = orPicker ? orPicker.ids() : [];
+        if (!ids.length) throw new Error("Tick at least one model.");
+        const out = await api.addKey({
+          provider: k,
+          api_key: key.value.trim(),
+          label: label.value.trim(),
+          weight: Number(weight.value) || 0,
+          models: ids,
+        });
+        if (out && out.warning) toast(out.warning, "warning", 8000);
       } else {
         if (!key.value.trim()) throw new Error("Enter the API key.");
         await api.addKey({
@@ -841,11 +869,17 @@ function addCredentialModal(root) {
     err.textContent = "";
     if (methodOnly) return;
     setHelp(kindRow, cfg.blurb);
-    endpointRow.hidden = !!cfg.needsJSON || !!cfg.managedOAuth;
+    // OpenRouter's endpoint is fixed: no endpoint field, nothing to test.
+    endpointRow.hidden = !!cfg.needsJSON || !!cfg.managedOAuth || !!cfg.openRouter;
     keyRow.hidden = !!cfg.needsJSON || !!cfg.managedOAuth;
     modelsRow.hidden = !cfg.models;
     planRow.hidden = !cfg.plan;
-    testBtn.hidden = !!cfg.needsJSON || !!cfg.managedOAuth;
+    testBtn.hidden = !!cfg.needsJSON || !!cfg.managedOAuth || !!cfg.openRouter;
+    orRow.hidden = !cfg.openRouter;
+    if (cfg.openRouter && !orPicker) {
+      orPicker = openRouterPicker();
+      orSlot.append(orPicker.root);
+    }
     advanced.hidden = !!cfg.managedOAuth;
     for (const [ch, flow] of Object.entries(flows)) {
       flow.root.hidden = cfg.managedOAuth !== ch;
@@ -1275,6 +1309,128 @@ function editModelsModal(c, root) {
           btn.disabled = true;
           try {
             await api.updateCredModels(id, models);
+            m.close();
+            toast("Models updated", "good");
+            render(root);
+          } catch (e) {
+            err.textContent = e.message || "Could not update models.";
+          } finally {
+            btn.disabled = false;
+          }
+        },
+      }),
+    ],
+  });
+  return m;
+}
+
+// ---------------------------------------------------------------------------
+// OpenRouter model picker — search OpenRouter's tool-capable catalogue and tick
+// the models a key serves. Ticked rows stay listed above the search results.
+// ---------------------------------------------------------------------------
+
+// Below this many tokens Claude Code's own context management struggles; the
+// row stays selectable but says so.
+const SMALL_CONTEXT = 200_000;
+
+// openRouterPicker renders the picker. stored is the credential's current
+// models ({id, display_name, context_window}), pre-ticked; those OpenRouter
+// no longer offers are listed apart and drop out when unticked.
+function openRouterPicker(stored = []) {
+  const selected = new Map(stored.map((m) => [m.id.toLowerCase(), m.id]));
+  let catalogue = [];
+  let offered = new Set();
+  const search = el("input", {
+    class: "input", type: "search", spellcheck: "false", autocomplete: "off",
+    placeholder: "Search by ID or name", "aria-label": "Search OpenRouter models",
+  });
+  const count = el("span", { class: "or-picker__count", "aria-live": "polite" });
+  const status = el("p", { class: "field-help", text: "Loading OpenRouter's models…" });
+  const list = el("div", { class: "or-picker__list", role: "group", "aria-label": "OpenRouter models" });
+  const root = el("div", { class: "or-picker" }, [el("div", { class: "or-picker__bar" }, [search, count]), status, list]);
+  const price = (n) => (Number(n) > 0 ? "$" + Number(n).toFixed(Number(n) < 1 ? 3 : 2) : "—");
+  const showCount = () => { count.textContent = `${selected.size} selected`; };
+
+  function row(m, gone) {
+    const key = m.id.toLowerCase();
+    const box = el("input", { type: "checkbox", "aria-label": `Serve ${m.id}` });
+    box.checked = selected.has(key);
+    box.addEventListener("change", () => {
+      if (box.checked) selected.set(key, m.id);
+      else selected.delete(key);
+      showCount();
+    });
+    const ctx = Number(m.context_length ?? m.context_window ?? 0);
+    return el("label", { class: "or-picker__row" + (gone ? " or-picker__row--gone" : "") }, [
+      box,
+      el("span", { class: "or-picker__name", text: m.name || m.display_name || m.id }),
+      el("span", { class: "or-picker__id", text: m.id }),
+      el("span", { class: "or-picker__ctx", text: ctx > 0 ? `${compactNum(ctx)} ctx` : "ctx unknown" }),
+      el("span", { class: "or-picker__price", text: gone ? "" :
+        `${price(m.prompt_usd_per_mtok)} in · ${price(m.completion_usd_per_mtok)} out /Mtok` }),
+      ctx > 0 && ctx < SMALL_CONTEXT ? el("span", { class: "or-picker__note", text: "small context for Claude Code" }) : null,
+    ]);
+  }
+
+  function draw() {
+    clear(list);
+    const q = search.value.trim().toLowerCase();
+    const picked = catalogue.filter((m) => selected.has(m.id.toLowerCase()));
+    const gone = stored.filter((m) => !offered.has(m.id.toLowerCase()));
+    const rest = catalogue.filter((m) => !selected.has(m.id.toLowerCase()) &&
+      (!q || m.id.toLowerCase().includes(q) || (m.name || "").toLowerCase().includes(q)));
+    if (picked.length) {
+      list.append(el("div", { class: "or-picker__group", text: "Selected" }), ...picked.map((m) => row(m, false)));
+    }
+    if (gone.length) {
+      list.append(el("div", { class: "or-picker__group", text: "No longer offered by OpenRouter" }),
+        ...gone.map((m) => row(m, true)));
+    }
+    list.append(el("div", { class: "or-picker__group", text: q ? `${rest.length} matching` : `All models (${rest.length})` }),
+      ...rest.map((m) => row(m, false)));
+    showCount();
+  }
+
+  search.addEventListener("input", draw);
+  showCount();
+  api.openRouterModels().then((rows) => {
+    catalogue = rows || [];
+    offered = new Set(catalogue.map((m) => m.id.toLowerCase()));
+    status.hidden = true;
+    draw();
+  }).catch((e) => {
+    status.textContent = `OpenRouter's model list could not be loaded: ${e.message}`;
+    status.classList.add("form-err");
+  });
+  // Selection order is insertion order, which the server keeps.
+  return { root, ids: () => [...selected.values()] };
+}
+
+function openRouterModelsModal(c, root) {
+  const id = c.id || c.credential_id;
+  const picker = openRouterPicker(c.models || []);
+  const err = el("p", { class: "form-err", role: "alert" });
+  const m = modal({
+    title: "Edit models",
+    subtitle: `Models served through ${c.label || id}.`,
+    wide: true,
+    body: el("div", { class: "form" }, [
+      picker.root,
+      el("p", { class: "field-help", text: "Unticking a model stops serving it; sessions using it must pick another model." }),
+      err,
+    ]),
+    actions: [
+      button("Cancel", { onClick: () => m.close() }),
+      button("Save models", {
+        kind: "primary",
+        onClick: async (ev) => {
+          const btn = ev.currentTarget;
+          const ids = picker.ids();
+          err.textContent = "";
+          if (!ids.length) { err.textContent = "Tick at least one model."; return; }
+          btn.disabled = true;
+          try {
+            await api.updateCredModels(id, ids.map((x) => ({ id: x })));
             m.close();
             toast("Models updated", "good");
             render(root);

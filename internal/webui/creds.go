@@ -234,11 +234,22 @@ func (s *Server) setCustomModels(w http.ResponseWriter, r *http.Request, id stri
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if c.Provider != provider.Custom && c.Provider != provider.CustomOpenAI {
+	var models []creds.Model
+	switch c.Provider {
+	case provider.Custom, provider.CustomOpenAI:
+		models, err = validateCustomModels(c.Provider, body.Models)
+	case provider.OpenRouter:
+		// Only the IDs count: names and windows come from OpenRouter's
+		// catalogue, so the browser cannot misstate a context window.
+		ids := make([]string, 0, len(body.Models))
+		for _, m := range body.Models {
+			ids = append(ids, m.ID)
+		}
+		models, err = ingest.ResolveOpenRouterModels(ctx, ids, c.Models)
+	default:
 		writeErr(w, http.StatusBadRequest, "provider "+string(c.Provider)+" has no editable model list")
 		return
 	}
-	models, err := validateCustomModels(c.Provider, body.Models)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -295,6 +306,9 @@ func validateCustomModels(p provider.ID, in []creds.Model) ([]creds.Model, error
 		}
 		out = append(out, m)
 	}
+	if err := ingest.CheckCustomModelAliases(p, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -322,9 +336,9 @@ func (s *Server) listCreds(w http.ResponseWriter, r *http.Request) {
 			HasUsageAPI:      provider.Get(c.Provider).PollsUsage,
 			Endpoint:         provider.ResolveBaseURL(c.Provider, c.BaseURL),
 			EndpointName:     provider.EndpointName(c.Provider, c.BaseURL),
-			// OAuth credentials have a fixed endpoint; key-based ones can be
-			// moved between clusters.
-			Editable:     !provider.Get(c.Provider).Refreshable,
+			// OAuth credentials have a fixed endpoint, and so does OpenRouter;
+			// other key-based ones can be moved between clusters.
+			Editable:     !provider.Get(c.Provider).Refreshable && !provider.Get(c.Provider).FixedEndpoint,
 			Models:       c.Models,
 			Status:       string(c.Status),
 			ExpiresAt:    c.ExpiresAt.Format(time.RFC3339),
@@ -395,15 +409,24 @@ func (s *Server) importCred(w http.ResponseWriter, r *http.Request) {
 // key by calling the provider's /v1/models.
 func (s *Server) addKeyCred(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Provider string `json:"provider"`
-		APIKey   string `json:"api_key"`
-		Label    string `json:"label"`
-		Plan     string `json:"plan"`
-		Endpoint string `json:"endpoint"`
-		Weight   int    `json:"weight"`
+		Provider string   `json:"provider"`
+		APIKey   string   `json:"api_key"`
+		Label    string   `json:"label"`
+		Plan     string   `json:"plan"`
+		Endpoint string   `json:"endpoint"`
+		Weight   int      `json:"weight"`
+		Models   []string `json:"models"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if provider.ID(body.Provider) == provider.OpenRouter {
+		s.addOpenRouterKey(w, r, body.Label, body.APIKey, body.Endpoint, body.Models, body.Weight)
+		return
+	}
+	if len(body.Models) > 0 {
+		writeErr(w, http.StatusBadRequest, "models are only accepted for OpenRouter keys")
 		return
 	}
 	c, err := ingest.ImportKey(r.Context(), s.db,
@@ -416,6 +439,28 @@ func (s *Server) addKeyCred(w http.ResponseWriter, r *http.Request) {
 		"ok": true, "id": c.ID, "label": c.Label,
 		"provider": string(c.Provider), "weight": c.Weight,
 	})
+}
+
+// addOpenRouterKey adds an OpenRouter key with its model selection. The
+// endpoint is fixed, so a non-empty one is refused rather than ignored.
+func (s *Server) addOpenRouterKey(w http.ResponseWriter, r *http.Request, label, apiKey, endpoint string, models []string, weight int) {
+	if strings.TrimSpace(endpoint) != "" {
+		writeErr(w, http.StatusBadRequest, provider.Get(provider.OpenRouter).Name+" has a fixed endpoint")
+		return
+	}
+	c, warning, err := ingest.ImportOpenRouterKey(r.Context(), s.db, label, apiKey, models, weight)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	out := map[string]any{
+		"ok": true, "id": c.ID, "label": c.Label,
+		"provider": string(c.Provider), "weight": c.Weight, "models": c.Models,
+	}
+	if warning != "" {
+		out["warning"] = warning
+	}
+	writeJSON(w, out)
 }
 
 // probeCustom interrogates a candidate host without storing anything, so the

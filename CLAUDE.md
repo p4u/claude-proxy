@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 It serves `/v1/*` as a transparent pass-through for Anthropic-compatible upstreams, swapping in a managed credential's `Authorization` header. Custom OpenAI-compatible hosts are translated at the boundary while clients still speak the Anthropic Messages API. This is what Claude Code clients connect to.
 
-Eight provider modes are supported (`internal/provider`): **Anthropic** OAuth subscriptions, **Z.AI GLM** coding plans, **Xiaomi MiMo** token plans, **OpenAI Codex** and **Google Gemini** subscriptions through a private CLIProxyAPI sidecar, **Privatemode** confidential inference through Edgeless Systems' attesting privatemode-proxy sidecar, and dynamic **custom Anthropic** or **custom OpenAI-compatible** hosts. The provider that serves a request is decided by the model the client asked for, so a user picks a GLM, GPT, Gemini, or custom-host model in Claude Code's `/model` picker and it just works. See [Providers](#providers-multi-upstream).
+Nine provider modes are supported (`internal/provider`): **Anthropic** OAuth subscriptions, **Z.AI GLM** coding plans, **Xiaomi MiMo** token plans, **OpenAI Codex** and **Google Gemini** subscriptions through a private CLIProxyAPI sidecar, **Privatemode** confidential inference through Edgeless Systems' attesting privatemode-proxy sidecar, **OpenRouter** API keys with an operator-chosen model selection, and dynamic **custom Anthropic** or **custom OpenAI-compatible** hosts. The provider that serves a request is decided by the model the client asked for, so a user picks a GLM, GPT, Gemini, or custom-host model in Claude Code's `/model` picker and it just works. See [Providers](#providers-multi-upstream).
 
 ## Build & Test Commands
 
@@ -139,6 +139,7 @@ The provider registry also contains these non-default modes:
 |---|---|---|---|
 | OpenAI Codex | private CLIProxyAPI sidecar; accounts live there | sidecar translates the Anthropic request to OpenAI | `gpt-*` → `claude-gpt-*` |
 | Google Gemini | same sidecar, Antigravity OAuth accounts | sidecar translates the Anthropic request to Gemini | `gemini-*` → `claude-gemini-*` (+ `[1m]`) |
+| OpenRouter | fixed `https://openrouter.ai/api`; models = the selection stored on each key | pass-through on both surfaces; only selected models are served | `<id>` → `claude-or-<id>` (+ `[1m]` at ≥1M) |
 | Custom Anthropic | per-credential URL and model catalogue | Anthropic Messages pass-through | native ID → `claude-<id>` |
 | Custom OpenAI | per-credential URL and model catalogue | `internal/proxy/openai.go` translates Chat Completions | native ID → `claude-openai-<id>` |
 
@@ -609,6 +610,79 @@ the attested worker, but claude-proxy itself reads them to route.
   Watchtower only updates `claude-proxy`. `data/privatemode/` holds the
   sidecar's manifest transparency log.
 
+### OpenRouter (`provider.OpenRouter`, `internal/openrouter`, `proxy/openrouter.go`)
+
+An OpenRouter API key serves any model of OpenRouter's catalogue, billed per
+token from the key's credit. The operator adds a key and ticks the models it
+may serve; nothing else is asked.
+
+- **Fixed endpoint** (`Provider.FixedEndpoint`, true only here):
+  `ResolveBaseURL` ignores a stored `base_url`, `ResolveEndpoint` refuses any
+  non-empty choice, `ImportKey` refuses `openrouter` ("use the OpenRouter
+  flow"), and `UpdateKeyEndpoint` / `POST /api/credentials/{id}/endpoint`
+  answer 400 "OpenRouter has a fixed endpoint". The key only ever goes to
+  `https://openrouter.ai/api` (`provider.OpenRouterBaseURL`, shared with the
+  package). The metadata clients refuse redirects.
+- **Adding a key costs nothing** (`ingest.ImportOpenRouterKey`): `GET
+  /api/v1/key` verifies it (401/403 → "OpenRouter rejected the API key";
+  provisioning/management and expired keys are refused); the selected IDs are
+  resolved case-insensitively against `openrouter.Catalogue` (tool-capable,
+  no `:batch`, text output; cached 1 h, one fetch in flight) and stored as
+  `creds.Model` with OpenRouter's name, window and max output. A catalogue
+  outage fails the add rather than storing bare IDs (a 1M model would read as
+  200K). A key with no credit left is stored with a warning. Duplicates stay
+  provider-blind; a custom-host copy of the key is named in the error.
+- **Picker and routing**: `claude-or-<id>` (alias-only; `WireModel` also
+  strips `[1m]`, which OpenRouter rejects). `serveModels` merges the union of
+  the selections on active/limited keys through `customModels` → `augment1M`
+  → `advertise`. On `/openai/v1` the models are `openrouter/<id>`;
+  `openAIRoute` takes `<provider>/<model>` only when a registry provider ID
+  precedes the first `/`, otherwise it falls through to the custom and alias
+  lookups (OpenRouter IDs contain `/`). Sticky keys are `openrouter:<conv>`,
+  not model-scoped: any key serves any model.
+- **Only selected models are served** (`openRouterSelected`,
+  `refuseUnselected`): any other `claude-or-*` / `openrouter/*` model gets a
+  local 404 (`not_found_error`, or `model_not_found` on `/openai/v1`) with
+  `X-Router-Reason: model-not-selected`, before the user limit and any
+  binding, logged to `request_log` with no credential and no tokens. Per-user
+  limits count output tokens only, so an open route would let any user spend
+  the key on any model. The per-user cap itself is enforced on both
+  `POST /v1/messages` and `POST /openai/v1/chat/completions`, with an
+  OpenAI-shaped 429 on the latter.
+- **402 = out of credit**: on `POST /v1/messages` or `/openai/v1/chat/completions`
+  an OpenRouter 402 marks the key `limited` for 10 minutes
+  (`openRouterCreditCooldown`), is relayed unchanged without a synthesized
+  `Retry-After`, drops the key's cached credit (`openrouter.Forget`) and logs
+  WARN "upstream 402; marked credential limited". It counts as one error and
+  never starts an account-suspension streak (see #27 above): a topped-up key
+  heals itself, while suspension needs an operator. A pin on a limited
+  OpenRouter key moves to an active OpenRouter key on its next request
+  (`bindOnce`, the limited-pin move); with none active it stays. Other
+  providers keep relaying 402 untouched. An OpenRouter 403 is likewise booked
+  once and never counts toward suspension.
+- **Credit**: `/api/usage/current` adds `credit` per OpenRouter key from
+  `openrouter.Credit` (`/key`, cached 60 s per credential and key hash,
+  failures remembered 60 s, 256 entries). The handler waits at most 2 s; slower
+  fetches finish on a detached 10 s context and fill the cache for the next
+  poll. Credit is displayed only, never scored.
+- Haiku is not observe-only on OpenRouter (the haiku shortcut is Anthropic's
+  background model); claudio's family defaults consider Anthropic rows only.
+- **Backups**: `creds export` writes an OpenRouter key as an OAuth-shaped line
+  with no provider or models, as it does for GLM and MiMo keys; `import-bulk`
+  refuses that line and stops there. Remove API-key lines from a backup before
+  restoring it, and re-add the keys with `creds add-key`.
+- **Rollback**: a binary without this provider resolves `openrouter` to
+  Anthropic, and its usage poller and `creds usage` would send the OpenRouter
+  key to `api.anthropic.com/api/oauth/usage`. Before deploying an older image,
+  note each OpenRouter key's label and models and `creds rm` every OpenRouter
+  credential (disabling is not enough); re-add them after rolling forward. If
+  an old binary ran against an active OpenRouter row, rotate that key. A revert
+  of this merge pushed to main is such a deploy (CI -> `:latest` -> Watchtower,
+  automatic): remove the OpenRouter credentials first, then push the revert.
+- OpenRouter's caveat: Claude Code is "only guaranteed to work with the
+  Anthropic first-party provider"; other models depend on OpenRouter's
+  translation. Prompt capture applies as for other non-Privatemode providers.
+
 ### OpenAI-compatible API (`proxy/openaiapi.go`, base `/openai/v1`)
 
 Non-Claude-Code agents (Pi, opencode, any OpenAI SDK) connect to
@@ -624,10 +698,12 @@ to the UI's cookie auth).
   per-user `cache_salt`), Codex and Gemini (CLIProxyAPI's `/v1/chat/completions`,
   verified on production 2026-10-15 with an unknown-model probe), and custom
   OpenAI hosts (`base_url` already ends in its version, so `/chat/completions` is
-  appended). Anthropic, GLM and MiMo would need a reverse translator and are
-  not listed; they stay on the Anthropic surface.
+  appended), and OpenRouter. Anthropic, GLM and MiMo would need a reverse
+  translator and are not listed; they stay on the Anthropic surface.
 - **Model IDs are `<provider>/<native id>`** (`privatemode/glm-5.3`,
-  `codex/gpt-5.5`, `custom_openai/<declared>`); the claude-* aliases also route.
+  `codex/gpt-5.5`, `custom_openai/<declared>`, `openrouter/moonshotai/kimi-k2`);
+  the claude-* aliases also route. A prefix that is not a provider ID falls
+  through to the custom and alias lookups, since model IDs may contain `/`.
   The list is derived from the shared catalogue (`GetCatalogue`), minus
   `[1m]`/`-gw` picker rows, with `context_length` where known.
 - **Same request path otherwise:** `enforceUserLimit`, sticky binding
@@ -675,6 +751,7 @@ shorten(agentID)`; see [Subagents on their own subscriptions](#subagents-on-thei
 | `internal/tui/` | Interactive Bubble Tea management UI (credentials + users tabs) for `claude-proxy tui` |
 | `internal/webui/` | Embedded browser dashboard (`go:embed`), served at `/` when `CLAUDE_PROXY_UI_PASSWORD` or single sign-on (`CLAUDE_PROXY_OAUTH_*`, replaces the password) is set (old `/ui` 308-redirects); cookie-authenticated JSON API under `/api` (contract: `docs/WEBUI.md`) |
 | `internal/provider/` | Per-upstream behaviour table (base URL, model prefixes, refreshability, usage API, `[1m]` support) |
+| `internal/openrouter/` | OpenRouter metadata: filtered, sanitised catalogue (`Catalogue`), free key check (`CheckKey`) and cached credit (`Credit`, `Cached`, `Forget`); `SetBaseURLForTest` for other packages' tests |
 | `internal/codexgateway/` | Private CLIProxyAPI client, sanitized Codex OAuth/account management, and synthetic gateway-credential reconciliation |
 | `internal/proxy/` | Proxy-mode HTTP handler + `AuthMiddleware` (two-tier auth, request logging); `routing.go` maps model → provider |
 | `internal/pool/` | Usage-aware weighted-random selection + sticky conversation→credential binding |
@@ -826,7 +903,7 @@ without storing raw upstream error text.
 ### Storage Schema (SQLite)
 
 Tables (`internal/store/schema.go`), among them `plugins` and `plugin_env` (claudio plugins, env values are secrets), `routing_event` (hashed routing audit, see Selection Algorithm), `codex_account_weight` (operator base weights for sidecar accounts), `app_secret` (secrets generated once and kept across restarts, e.g. UI session signing; never exposed) and `user_tokens.email` (unique when set, partial index added in the ALTER list): `credentials` (incl. `provider`:
-`anthropic` | `glm` | `mimo` | `codex` | `gemini` | `privatemode` | `custom` | `custom_openai`, added via
+`anthropic` | `glm` | `mimo` | `codex` | `gemini` | `privatemode` | `openrouter` | `custom` | `custom_openai`, added via
 the swallow-duplicate `ALTER TABLE` mechanism — its `DEFAULT 'anthropic'` is
 what migrates existing rows, no backfill needed),
 `credentials.status_reason` / `status_since` and the `error_streak*` columns hold account-level suspension state (`suspended` is set only by `creds.RecordError`, and lifted by `SetStatus`, an endpoint change (`ingest.UpdateKeyEndpoint`), a token reconnect (`UpdateTokensWithSubscription`), or a generation success that started after the suspension (`MarkSuccess`)); `conversations` (whose `id` is the provider-qualified sticky key), `rr_cursor` (legacy round-robin state), `user_tokens` (named bearer tokens, plus the per-user usage cap `limit_output_tokens` / `limit_window_seconds`, `0` = unlimited, `block_suggestions` = suppress Claude Code's prompt-suggestion requests, and `spread_subagents` = give each Claude Code subagent its own binding, default `1`), `request_log` (one row per forwarded request, for per-user stats), `usage_history` (utilization snapshots driving selection), `prompt_log` (last user prompt per `POST /v1/messages`, `user_token_id` FK `ON DELETE SET NULL`; never stores responses, gated + retained by `CLAUDE_PROXY_PROMPT_RETENTION_DAYS`, captured in `internal/proxy/promptcapture.go` and pruned by its hourly janitor), `conversation_message` (opt-in whole-conversation capture: `UNIQUE(conv_id, seq)` where `seq` is the message's index in the request's `messages` array, so re-sent history is idempotent; same retention window and janitor as `prompt_log`). Deleting a credential cascades to `usage_history` (`ON DELETE CASCADE`); `conversations` bindings are cleared inside `creds.Delete`'s transaction, since older DBs created that FK without a cascade clause. `request_log` additionally carries per-request token usage columns (`model`, `input_tokens`, `output_tokens`, `cache_creation_tokens`, `cache_read_tokens`), added via the existing swallow-duplicate `ALTER TABLE` migration mechanism and populated by `internal/proxy/usagecapture.go` from the tee'd response stream (SSE and non-streaming JSON) — this feeds the web UI's token stats and never affects what the client receives. Core dependency: `modernc.org/sqlite` (pure Go, no CGO required); `guptarohit/asciigraph` for usage charts and `charmbracelet/bubbletea`+`lipgloss`+`bubbles` for the management TUI.
@@ -920,7 +997,9 @@ TUI keys — Credentials tab: `r` refresh token, `u` update token from a fresh l
 `.credentials.json` directly (multi-line; `ctrl+s` to import). Users tab: `c` create,
 `R` rotate token, `d` disable/enable, `x` delete. `tab` switches tabs, `q` quits.
 
-TUI keys also include `k` — add a static API key (GLM or MiMo).
+TUI keys also include `k` — add a static API key (GLM, MiMo, Privatemode or
+OpenRouter; an `sk-or-` key is detected as OpenRouter and asks for model IDs
+instead of an endpoint).
 
 ### Adding a GLM (Z.AI) or MiMo API key
 
@@ -930,6 +1009,8 @@ TUI keys also include `k` — add a static API key (GLM or MiMo).
 echo "$ZAI_KEY" | claude-proxy creds add-key --provider glm --label zai-main --plan pro
 make add-key PROVIDER=glm LABEL=zai-main            # prompts for the key
 make add-key PROVIDER=mimo LABEL=mimo-main ENDPOINT=sgp  # regional Token Plan key
+claude-proxy creds openrouter-models --search kimi        # OpenRouter IDs with tool calling
+echo "$OR_KEY" | claude-proxy creds add-key --provider openrouter --model <id-from-the-list>
 ```
 
 The key is verified with a live `POST /v1/messages` using `max_tokens:1` before
@@ -1032,7 +1113,7 @@ cat f.jsonl | make import-credentials  # Restore from backup
 
 Weights default: `max/team/enterprise=5`, `pro=1` (derived from subscription tier in the credential file).
 
-CLI equivalents live under `claude-proxy creds <import|add-key|set-endpoint|add-custom|update|export|import-bulk|list|usage|usage-history|disable|enable|rm|refresh|set-weight>`.
+CLI equivalents live under `claude-proxy creds <import|add-key|openrouter-models|set-endpoint|add-custom|update|export|import-bulk|list|usage|usage-history|disable|enable|rm|refresh|set-weight>`.
 
 ## User Token Management (multi-user auth)
 
@@ -1104,8 +1185,9 @@ blocked; a user with no limit configured performs **zero** queries.
 arbitrary window (no limit required), which is what the web UI's *Edit limit*
 modal shows so an operator can size a cap against real traffic.
 
-Enforcement sits in `ServeHTTP` after the identity is known and *before*
-`pool.Bind`, so a blocked request never touches credential state — no binding,
+Enforcement covers `POST /v1/messages` and `POST /openai/v1/chat/completions`
+(the latter answers with an OpenAI-shaped 429). It sits in `ServeHTTP` after
+the identity is known and *before* `pool.Bind`, so a blocked request never touches credential state — no binding,
 no counters, no status change. The blocked attempt is written to `request_log`
 with status 429, empty `credential_id`/`conv_id` and zero tokens, so it shows up
 as an error in per-user stats while contributing nothing to usage. Metering

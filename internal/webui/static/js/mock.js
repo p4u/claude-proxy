@@ -18,12 +18,69 @@ const CREDS = [
     provider: "custom_openai", endpoint: "http://localhost:8000/v1",
     models: [{ id: "local-model", display_name: "local-model" }] },
   // Suspended by the proxy after repeated account-level refusals; the reason is
-  // a fixed phrase, and /enable clears it. Kept last so the per-index arrays in
-  // /usage/current and /credentials stay aligned.
+  // a fixed phrase, and /enable clears it. Kept at index 8 so the per-index arrays
+  // in /usage/current and /credentials stay aligned; rows after it look up
+  // their data by ID.
   { id: "cred_sp33", label: "max-us", type: "max", tier: "5x", weight: 5, status: "suspended",
     status_reason: "Anthropic: organization does not allow Claude subscription (OAuth) access (org setting or past-due payment)",
     status_since: new Date(Date.now() - 12 * 60 * 1000).toISOString() },
+  // OpenRouter: the first key has a spending limit and a model OpenRouter no
+  // longer offers (the picker's "No longer offered" group); the second has none.
+  { id: "cred_or01", label: "openrouter-main", type: "", weight: 1, status: "active",
+    provider: "openrouter", endpoint: "https://openrouter.ai/api",
+    models: [
+      { id: "moonshotai/kimi-k2", display_name: "MoonshotAI: Kimi K2", context_window: 262144, max_output: 65536 },
+      { id: "retired/old-model", display_name: "Retired: Old Model", context_window: 131072 },
+    ] },
+  { id: "cred_or02", label: "openrouter-team", type: "", weight: 1, status: "active",
+    provider: "openrouter", endpoint: "https://openrouter.ai/api",
+    models: [{ id: "anthropic/claude-opus-4.5", display_name: "Anthropic: Claude Opus 4.5", context_window: 1000000, max_output: 64000 }] },
 ];
+
+// GET /api/openrouter/models: OpenRouter's tool-capable catalogue, prices in
+// USD per million tokens. Two entries are under 200K tokens (the picker's
+// "small context" note).
+const OPENROUTER_MODELS = [
+  { id: "anthropic/claude-opus-4.5", name: "Anthropic: Claude Opus 4.5", context_length: 1000000, max_output: 64000, prompt_usd_per_mtok: 5, completion_usd_per_mtok: 25 },
+  { id: "anthropic/claude-sonnet-4.5", name: "Anthropic: Claude Sonnet 4.5", context_length: 1000000, max_output: 64000, prompt_usd_per_mtok: 3, completion_usd_per_mtok: 15 },
+  { id: "deepseek/deepseek-v3.2", name: "DeepSeek: DeepSeek V3.2", context_length: 163840, max_output: 65536, prompt_usd_per_mtok: 0.25, completion_usd_per_mtok: 0.38 },
+  { id: "google/gemini-2.5-pro", name: "Google: Gemini 2.5 Pro", context_length: 1048576, max_output: 65536, prompt_usd_per_mtok: 1.25, completion_usd_per_mtok: 10 },
+  { id: "moonshotai/kimi-k2", name: "MoonshotAI: Kimi K2", context_length: 262144, max_output: 65536, prompt_usd_per_mtok: 0.6, completion_usd_per_mtok: 2.5 },
+  { id: "openai/gpt-oss-120b:free", name: "OpenAI: gpt-oss-120b (free)", context_length: 131072, max_output: 0, prompt_usd_per_mtok: 0, completion_usd_per_mtok: 0 },
+  { id: "qwen/qwen3-coder", name: "Qwen: Qwen3 Coder", context_length: 262144, max_output: 0, prompt_usd_per_mtok: 0.22, completion_usd_per_mtok: 0.95 },
+  { id: "z-ai/glm-4.6", name: "Z.AI: GLM 4.6", context_length: 202752, max_output: 202752, prompt_usd_per_mtok: 0.4, completion_usd_per_mtok: 1.75 },
+];
+
+// Mirrors ingest.ResolveOpenRouterModels: catalogue metadata wins, a stored
+// model that left the catalogue is kept, anything else is refused.
+function resolveOpenRouter(ids, stored = []) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of ids || []) {
+    const id = String(raw || "").trim();
+    const low = id.toLowerCase();
+    if (!id || seen.has(low)) continue;
+    seen.add(low);
+    const m = OPENROUTER_MODELS.find((x) => x.id.toLowerCase() === low);
+    if (m) {
+      out.push({ id: m.id, display_name: m.name, context_window: m.context_length, max_output: m.max_output });
+      continue;
+    }
+    const kept = stored.find((x) => x.id.toLowerCase() === low);
+    if (kept) { out.push(kept); continue; }
+    return { error: `not an OpenRouter model with tool calling: ${id}` };
+  }
+  return out.length ? { models: out } : { error: "select at least one OpenRouter model" };
+}
+
+// Credit blocks for the Subscriptions page, as /api/usage/current sends them.
+const OPENROUTER_CREDIT = {
+  cred_or01: { usage_usd: 25.5, limit_usd: 100, remaining_usd: 74.5, limit_reset: "monthly",
+    usage_daily_usd: 1.2, usage_weekly_usd: 8.4, usage_monthly_usd: 25.5, is_free_tier: false,
+    expires_at: new Date(Date.now() + 60 * 86400e3).toISOString(), checked_at: new Date(Date.now() - 40e3).toISOString() },
+  cred_or02: { usage_usd: 3.07, limit_reset: "", usage_daily_usd: 0.4, usage_weekly_usd: 2.1, usage_monthly_usd: 3.07,
+    is_free_tier: false, checked_at: new Date(Date.now() - 40e3).toISOString() },
+};
 
 const claudeSessions = new Set();
 
@@ -575,6 +632,7 @@ const DB = {
         share_pct: score > 0 ? (score / (sums[providerOf(c)] || 1)) * 100 : 0,
         saturated,
       },
+      credit: OPENROUTER_CREDIT[c.id],
     }));
     // Codex accounts appear as siblings of Anthropic subs, with per-account
     // quota lifted from the sidecar's X-Codex-* signals (5h/7d, resets_at,
@@ -669,7 +727,7 @@ const DB = {
       id: c.id, label: c.label, subscription_type: c.type, rate_limit_tier: c.tier || "", status: c.status, weight: c.weight,
       provider: providerOf(c), has_usage_api: hasUsageAPI(c),
       endpoint: endpointOf(c), endpoint_name: endpointNameOf(c),
-      endpoint_editable: !hasUsageAPI(c),
+      endpoint_editable: !hasUsageAPI(c) && providerOf(c) !== "openrouter",
       models: c.models || [],
       ...(c.status === "suspended" ? { status_reason: c.status_reason, status_since: c.status_since } : {}),
       request_count: [8200, 5400, 1200, 3600, 40, 970, 0, 0, 260][i], last_request_at: c.status === "disabled" ? null : now - 60 * (i + 1),
@@ -677,6 +735,7 @@ const DB = {
       ...loginDeadlines(c, i),
     })),
   "/credentials/endpoints": () => MOCK_ENDPOINTS,
+  "/openrouter/models": () => OPENROUTER_MODELS,
   "/codex/accounts": () => ({ configured: true, accounts: CODEX_ACCOUNTS }),
   "/codex/oauth/status": () => ({ status: ++sidecarOAuthPolls.codex > 2 ? "ok" : "wait" }),
   "/gemini/accounts": () => ({ configured: true, accounts: GEMINI_ACCOUNTS }),
@@ -826,6 +885,7 @@ window.fetch = async (input, init = {}) => {
       { id: "gemini/gemini-3.8-flash-high", object: "model", owned_by: "gemini", context_length: 1048576 },
       { id: "privatemode/glm-5.3", object: "model", owned_by: "privatemode", context_length: 1048576 },
       { id: "privatemode/gpt-oss-120b", object: "model", owned_by: "privatemode", context_length: 131072 },
+      { id: "openrouter/moonshotai/kimi-k2", object: "model", owned_by: "openrouter", context_length: 262144 },
     ] });
   }
   if (!url.includes(API_BASE)) return realFetch(input, init);
@@ -1002,6 +1062,12 @@ window.fetch = async (input, init = {}) => {
       const c = CREDS.find((x) => x.id === decodeURIComponent(mdl[1]));
       if (!c) return json({ error: "not found" }, 404);
       const p = providerOf(c);
+      if (p === "openrouter") {
+        const r = resolveOpenRouter((b.models || []).map((m) => m.id), c.models || []);
+        if (r.error) return json({ error: r.error }, 400);
+        c.models = r.models;
+        return json({ ok: true, id: c.id, models: r.models });
+      }
       if (p !== "custom" && p !== "custom_openai") return json({ error: "model list is only editable on custom hosts" }, 400);
       if (!Array.isArray(b.models) || !b.models.length) return json({ error: "at least one model is required" }, 400);
       const prefix = p === "custom_openai" ? "claude-openai-" : "claude-";
@@ -1064,6 +1130,19 @@ window.fetch = async (input, init = {}) => {
     if (path === "/credentials/keys" && method === "POST") {
       const b = JSON.parse(init.body || "{}");
       if (!b.api_key) return json({ error: "API key is empty" }, 400);
+      if (b.provider === "openrouter") {
+        if (b.endpoint) return json({ error: "OpenRouter has a fixed endpoint" }, 400);
+        const r = resolveOpenRouter(b.models);
+        if (r.error) return json({ error: r.error }, 400);
+        const c = { id: "cred_" + Math.random().toString(36).slice(2, 6), label: b.label || "openrouter",
+          type: "", weight: b.weight || 1, status: "active", provider: "openrouter",
+          endpoint: "https://openrouter.ai/api", models: r.models };
+        CREDS.push(c);
+        // A key named like "…empty…" stands in for one with no credit left.
+        const warning = /empty/i.test(b.api_key) ? "the OpenRouter key has no credit left; its requests fail until it is topped up" : undefined;
+        return json({ ok: true, id: c.id, label: c.label, provider: c.provider, weight: c.weight, models: c.models, warning });
+      }
+      if ((b.models || []).length) return json({ error: "models are only accepted for OpenRouter keys" }, 400);
       if (!b.endpoint) return json({ error: "endpoint is required" }, 400);
       const c = {
         id: "cred_" + Math.random().toString(36).slice(2, 6),
