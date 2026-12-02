@@ -50,6 +50,9 @@ const (
 	// deployment and encrypts every prompt end to end to the attested GPU
 	// worker. Credentials are Privatemode API keys, passed through per request.
 	Privatemode ID = "privatemode"
+	// OpenRouter is openrouter.ai: one API key serves any model of its
+	// catalogue, billed per token against the key's credit.
+	OpenRouter ID = "openrouter"
 )
 
 // ContextWindow assigns an input window to models whose ID starts with Prefix.
@@ -227,11 +230,20 @@ type Provider struct {
 	// failures — attestation or key exchange — as well as for a rejected key.
 	// Only a 401 that names the key (see GatewayAuthFailure) revokes it.
 	AttestingGateway bool
+
+	// FixedEndpoint pins every credential to BaseURL: a stored base_url is
+	// ignored and no other endpoint can be chosen, so the key is only ever
+	// sent to its own vendor.
+	FixedEndpoint bool
 }
 
 // PrivatemodeSidecarURL is the bundled privatemode-proxy sidecar, reachable by
 // its Compose service name on the private network.
 const PrivatemodeSidecarURL = "http://privatemode-proxy:8080"
+
+// OpenRouterBaseURL is OpenRouter's API root. forward() appends /v1/messages
+// or /v1/chat/completions; a base ending in /api/v1 would double the version.
+const OpenRouterBaseURL = "https://openrouter.ai/api"
 
 var registry = []Provider{
 	{
@@ -379,6 +391,21 @@ var registry = []Provider{
 		OpenAIChat:       true,
 		AttestingGateway: true,
 	},
+	{
+		ID:            OpenRouter,
+		Name:          "OpenRouter",
+		BaseURL:       OpenRouterBaseURL,
+		FixedEndpoint: true,
+		// Any OpenRouter ID after the alias; native IDs (anthropic/…,
+		// openai/…) would collide with other routes.
+		AliasOnly:       true,
+		AdvertisePrefix: "claude-or-",
+		// The catalogue is the operator's selection stored on each key, not
+		// the upstream's /v1/models (over 400 entries).
+		HasModelsAPI: false,
+		Augment1M:    true,
+		OpenAIChat:   true,
+	},
 }
 
 // GatewayAuthFailure reports whether a 401 body from an attesting gateway
@@ -442,6 +469,9 @@ func Get(id ID) Provider {
 // trusted as-is so a cluster added by the vendor after this build still works
 // without a registry edit.
 func ResolveBaseURL(p ID, credBaseURL string) string {
+	if pr := Get(p); pr.FixedEndpoint {
+		return pr.BaseURL
+	}
 	if u := strings.TrimSpace(credBaseURL); u != "" {
 		return strings.TrimSuffix(u, "/")
 	}
@@ -468,6 +498,9 @@ func ResolveEndpoint(p ID, choice string) (string, error) {
 	c := strings.TrimSpace(choice)
 	if c == "" {
 		return Get(p).BaseURL, nil
+	}
+	if Get(p).FixedEndpoint {
+		return "", fmt.Errorf("%s has a fixed endpoint", Get(p).Name)
 	}
 	for _, e := range Get(p).Endpoints {
 		if strings.EqualFold(e.Name, c) {
@@ -569,7 +602,12 @@ func WireModel(model string) string {
 			continue
 		}
 		if p.AliasOnly && len(m) > len(p.AdvertisePrefix) && strings.HasPrefix(m, p.AdvertisePrefix) {
-			return model[len(p.AdvertisePrefix):]
+			wire := model[len(p.AdvertisePrefix):]
+			// OpenRouter rejects the suffixed name; Privatemode accepts it.
+			if p.ID == OpenRouter && len(wire) > 4 && strings.EqualFold(wire[len(wire)-4:], "[1m]") {
+				wire = wire[:len(wire)-4]
+			}
+			return wire
 		}
 		for _, prefix := range p.ModelPrefixes {
 			if strings.HasPrefix(m, p.AdvertisePrefix+prefix) {
@@ -578,4 +616,17 @@ func WireModel(model string) string {
 		}
 	}
 	return model
+}
+
+// AliasOwner reports the alias-only provider whose prefix an advertised model
+// ID carries. ForModel sends such an ID to that provider whoever declared it,
+// so a custom host must not advertise one.
+func AliasOwner(advertised string) (Provider, bool) {
+	m := normalizeModel(advertised)
+	for _, p := range registry {
+		if p.AliasOnly && len(m) > len(p.AdvertisePrefix) && strings.HasPrefix(m, p.AdvertisePrefix) {
+			return p, true
+		}
+	}
+	return Provider{}, false
 }
