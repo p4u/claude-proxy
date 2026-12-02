@@ -70,8 +70,9 @@ to keep them alive.
 - **Multiple providers** — Anthropic subscriptions, OpenAI-compatible custom
   hosts, [Z.AI GLM](https://docs.z.ai/devpack/tool/claude) coding plans, and
   [Xiaomi MiMo](https://mimo.mi.com/docs/en-US/tokenplan/integration/claudecode)
-  token plans in one pool. Their models appear in Claude Code's `/model` picker
-  and are selectable transparently.
+  token plans, Privatemode and [OpenRouter](https://openrouter.ai) keys in one
+  pool. Their models appear in Claude Code's `/model` picker and are
+  selectable transparently.
 - **Sticky binding** — each Claude Code conversation pins to a single credential (the binding is persisted across restarts); a long-lived pin may move to a substantially better-provisioned Anthropic subscription after an API header notice; `REBALANCE_SESSIONS=0` disables it.
 - **Usage-aware weighted selection** for new conversations: each credential's score combines its configured weight with its live 7-day usage headroom and how close that window is to resetting, and a credential that has hit either the 5h or the 7d limit is excluded entirely. Default weights: `max`/`team`/`enterprise` = 5, `pro` = 1.
 - **Automatic refresh** — proactive (every 60 s if `expires_at < now+5min`) and reactive (on `401` retry once with a fresh token).
@@ -487,6 +488,49 @@ Models appear in `/model` as `claude-pm-glm-5.3`, `claude-pm-glm-5.3[1m]`,
 `claude-pm-gpt-oss-120b` and so on. Privatemode prompts are **never stored** by
 this proxy, whatever the prompt-retention or full-capture settings; token counts
 are still recorded for the stats. Each user gets their own prompt cache.
+
+## OpenRouter
+
+An OpenRouter key serves the models you tick for it, billed per token from the
+key's credit. The endpoint is fixed (`https://openrouter.ai/api`); you supply
+the key and the models.
+
+```bash
+claude-proxy creds openrouter-models --search kimi     # IDs with tool calling, context, prices
+echo "$OR_KEY" | claude-proxy creds add-key --provider openrouter \
+  --model <id-from-the-list> --model <another-id> --label openrouter-main
+```
+
+With Docker, use the web UI, or `docker compose run --rm --no-deps -i claude-proxy
+creds add-key --db /data/proxy.db --provider openrouter --model <id>` with the
+key on stdin; `make add-key` does not pass `--model`.
+
+The web UI's *Add credential → OpenRouter* offers a searchable picker, and
+*Edit models* on the key's card changes the selection later. The TUI's `k`
+accepts `openrouter` (an `sk-or-` key is detected) and asks for comma-separated
+model IDs. The key is checked with OpenRouter's free `GET /key`, so adding it
+spends nothing.
+
+- Claude Code sees `claude-or-<id>` (with a `[1m]` row for 1M-token models);
+  OpenAI clients see `openrouter/<id>` on `/openai/v1`.
+- Only ticked models are served. Any other OpenRouter model is refused locally
+  with `404` and `X-Router-Reason: model-not-selected`.
+- A key that runs out of credit (`402`) rests for 10 minutes; its
+  conversations move to another active OpenRouter key.
+- Per-user usage limits apply on both `/v1/messages` and `/openai/v1`.
+- The Subscriptions page shows each key's credit (spent / limit) next to the
+  token counts metered by the proxy.
+- OpenRouter says Claude Code "is only guaranteed to work with the Anthropic
+  first-party provider"; other models depend on OpenRouter's translation.
+
+**Rollback:** an older image does not know `openrouter` and would treat the
+key as an Anthropic subscription, sending it to Anthropic's usage API. Before
+deploying an older image, note each OpenRouter key's label and models and
+delete the credentials (`creds rm <id>`; disabling is not enough), then add
+them again after rolling forward. If an old image ran with an active
+OpenRouter key, rotate the key at OpenRouter. A revert of this change pushed
+to main is such a deploy (CI, `:latest`, Watchtower, automatic): remove the
+OpenRouter credentials first, then push the revert.
 
 ## OpenAI-compatible API
 

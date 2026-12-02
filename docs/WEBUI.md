@@ -173,7 +173,8 @@ value claims.
 - `GET /api/usage/current` → per credential, latest snapshot + live counters:
   `[{credential_id,label,subscription_type,provider,has_usage_api,status,weight,
      five_hour:{pct,resets_at},seven_day:{pct,resets_at},
-     seven_day_scoped?:{pct,resets_at,label},captured_at,selection:{...}}]`
+     seven_day_scoped?:{pct,resets_at,label},captured_at,selection:{...},
+     metered?:{...},credit?:{...}}]`
   (from `usage_history` latest row per cred; include resets_at).
   `seven_day_scoped` is the model-scoped weekly cap Anthropic publishes as a
   `weekly_scoped` entry in the usage API's `limits[]` — `label` names the model
@@ -192,7 +193,13 @@ value claims.
   rolling window. The UI renders these where the meters would go, with no bar:
   there is no published allowance, so there is deliberately no percentage, and
   the figure counts only traffic through this proxy. Credentials with a real
-  usage API omit `metered`. Codex rows (`provider: "codex"`) carry OpenAI's
+  usage API omit `metered`. OpenRouter rows add `credit` when a reading
+  exists: `{usage_usd, limit_usd?, remaining_usd?, limit_reset, usage_daily_usd,
+  usage_weekly_usd, usage_monthly_usd, is_free_tier, expires_at?, checked_at}`
+  (USD; `limit_usd`/`remaining_usd` absent for a key without a limit,
+  `expires_at` for one without expiry). Read from OpenRouter's `GET /key`,
+  cached 60 s; the handler waits at most 2 s and a slower fetch fills the cache
+  for the next poll, so a card shows the last reading or none. Codex rows (`provider: "codex"`) carry OpenAI's
   plan name in `subscription_type` (`team`, `prolite`, …) and only the windows
   OpenAI enforces: `seven_day_scoped` is never present, and a plan without a
   5-hour limit (`prolite`) sets `five_hour.absent: true`, which the UI reads
@@ -235,9 +242,13 @@ value claims.
   `organization.rate_limit_tier`. Same-plan reconnects retain known metadata
   when a tier is missing; a changed plan clears an obsolete tier unless the
   new login supplies a replacement. JSONL backups preserve the tier.
-- `POST /api/credentials/keys` `{provider, api_key, endpoint?, label?, plan?, weight?}`
+- `POST /api/credentials/keys` `{provider, api_key, endpoint?, label?, plan?, weight?, models?}`
   → add a static API key (`ingest.ImportKey`). `provider` is `glm`, `mimo` or
-  `privatemode` (verified through the privatemode-proxy sidecar).
+  `privatemode` (verified through the privatemode-proxy sidecar), or
+  `openrouter` with `models: ["<openrouter id>", …]` (`ingest.ImportOpenRouterKey`:
+  verified free at OpenRouter's `GET /key`, IDs resolved against its
+  catalogue, response may carry `warning` for a key with no credit left).
+  `models` for another provider, or an `endpoint` for OpenRouter, is `400`.
   `endpoint` is a short name from the provider's endpoint list (`sgp`, `ams`,
   `cn`, `payg`, `global`) or a full `https://` URL; empty selects the provider
   default. Verified before storing with a live `max_tokens:1 POST /v1/messages`
@@ -271,15 +282,25 @@ value claims.
   URL or key may have changed since. `models` overrides discovery; omitted, the
   discovered catalogue is used. `400` if the host is unusable or no model could
   be determined.
+- `GET /api/openrouter/models` → OpenRouter's tool-capable catalogue for the
+  model picker, fetched by the server (cached 1 h):
+  `[{id, name, context_length, max_output, prompt_usd_per_mtok,
+  completion_usd_per_mtok}]`. `502` with the error when it cannot be fetched.
 - `POST /api/credentials/{id}/models` `{models:[{id,display_name?,context_window?,max_output?}]}`
-  → replace a custom host's declared model list after creation
+  → for an OpenRouter key: only each `id` is read; IDs are resolved against
+  the catalogue as at add time, a stored ID OpenRouter no longer offers is
+  kept with its stored metadata, at least one is required. Otherwise:
+  replace a custom host's declared model list after creation
   (`creds.SetModels`): rename an id, set a context window the probe could not
   discover, or add/remove entries. Ids are trimmed and must be non-empty and
   unique within the credential (case-insensitive); `context_window`/`max_output`
   must not be negative (0 = unknown, omitted from `/v1/models`); an id carrying
   the advertise prefix (`claude-`, `claude-openai-`) or a trailing `[1m]` is
   rejected — the former would be advertised as if it were a native
-  Anthropic/Codex model, the latter can never match a request. The same id on
+  Anthropic/Codex model, the latter can never match a request. So is an id
+  whose advertised name would start with an alias-only prefix (`or-x` →
+  `claude-or-x`, `pm-x` → `claude-pm-x`): that name routes to OpenRouter or
+  Privatemode, not to the host. The same id on
   several hosts stays allowed: that is pooling.
   Renaming or removing an id changes what `/v1/models` advertises; sessions
   addressed to the old id stop resolving until they switch models. `400` for
