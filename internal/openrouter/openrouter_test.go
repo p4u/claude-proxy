@@ -53,6 +53,8 @@ const catalogueFixture = `{"data":[
  {"id":"g bad","supported_parameters":["tools"]},
  {"id":"h/\u0007bell","supported_parameters":["tools"]},
  {"id":"` + "%s" + `","supported_parameters":["tools"]},
+ {"id":"k\u202ebad/x","supported_parameters":["tools"]},
+ {"id":"l/bidi-name","name":"ab\u202ecd","supported_parameters":["tools"]},
  {"id":"i/params-wrong","supported_parameters":"tools"},
  {"id":"j/long-name","name":"` + "%s" + `","context_length":"wide","supported_parameters":["tools"]}
 ]}`
@@ -79,6 +81,7 @@ func TestCatalogueFilterAndSanitise(t *testing.T) {
 		{ID: "a/no-modalities", Name: "a/no-modalities", ContextLength: 131072},
 		{ID: "b/tools-text", Name: "Vendor: B Model", ContextLength: 1048576, MaxOutput: 65536, PromptPrice: 1.4, CompletionPrice: 4.4},
 		{ID: "j/long-name", Name: strings.Repeat("é", 200)},
+		{ID: "l/bidi-name", Name: "abcd"},
 		{ID: "~google/gemini-neon-latest", Name: "N", ContextLength: 2000000},
 	}
 	if len(got) != len(want) {
@@ -137,7 +140,7 @@ func TestCatalogueCacheSingleFlightAndFallback(t *testing.T) {
 	wg.Wait()
 	close(results)
 	for n := range results {
-		if n != 5 {
+		if n != 6 {
 			t.Fatalf("a caller got %d models", n)
 		}
 	}
@@ -150,7 +153,7 @@ func TestCatalogueCacheSingleFlightAndFallback(t *testing.T) {
 	}
 	advance(at, time.Hour+time.Second)
 	fail.Store(true)
-	if list, err := Catalogue(context.Background()); err != nil || len(list) != 5 || hits.Load() != 2 {
+	if list, err := Catalogue(context.Background()); err != nil || len(list) != 6 || hits.Load() != 2 {
 		t.Fatalf("failed refresh: %d models, err=%v, hits=%d", len(list), err, hits.Load())
 	}
 
@@ -359,12 +362,12 @@ func TestCatalogueEmptyIsAnError(t *testing.T) {
 		}
 		fmt.Fprint(w, catalogueBody())
 	})
-	if list, err := Catalogue(context.Background()); err != nil || len(list) != 5 {
+	if list, err := Catalogue(context.Background()); err != nil || len(list) != 6 {
 		t.Fatalf("first fetch: %d models, err=%v", len(list), err)
 	}
 	advance(at, time.Hour+time.Second)
 	empty.Store(true)
-	if list, err := Catalogue(context.Background()); err != nil || len(list) != 5 {
+	if list, err := Catalogue(context.Background()); err != nil || len(list) != 6 {
 		t.Fatalf("empty refresh: %d models, err=%v, want the last good list", len(list), err)
 	}
 	resetCaches()
