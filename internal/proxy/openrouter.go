@@ -10,6 +10,11 @@ import (
 	"github.com/p4u/claude-proxy/internal/provider"
 )
 
+// openRouterCreditCooldown is how long a key that answered 402 stays limited.
+// The janitor then reactivates it, so about one new conversation per cooldown
+// probes whether it was topped up.
+const openRouterCreditCooldown = 10 * time.Minute
+
 // openRouterSelected reports whether wire is, case-insensitively, one of the
 // models selected on an active or limited OpenRouter key. Only those are
 // served: per-user limits count output tokens alone, so an open route would

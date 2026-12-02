@@ -15,6 +15,7 @@ import (
 
 	"github.com/p4u/claude-proxy/internal/codexgateway"
 	"github.com/p4u/claude-proxy/internal/creds"
+	"github.com/p4u/claude-proxy/internal/openrouter"
 	"github.com/p4u/claude-proxy/internal/pool"
 	"github.com/p4u/claude-proxy/internal/provider"
 	"github.com/p4u/claude-proxy/internal/router"
@@ -663,6 +664,16 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, body []byte, r
 				"rl_requests_reset", resp.Header.Get("Anthropic-Ratelimit-Requests-Reset"),
 			)
 		}()
+	} else if resp.StatusCode == http.StatusPaymentRequired && up.ID == provider.OpenRouter && r.Method == http.MethodPost &&
+		(r.URL.Path == "/v1/messages" || r.URL.Path == OpenAIBasePath+"/chat/completions") {
+		// Out of credit. OpenRouter also sends 402 for one request costing
+		// more than what is left; the key is nearly empty either way.
+		retryAt := time.Now().Add(openRouterCreditCooldown)
+		_ = creds.MarkLimited(r.Context(), h.db, cred.ID, retryAt)
+		_ = creds.MarkError(r.Context(), h.db, cred.ID)
+		openrouter.Forget(cred.ID)
+		h.log.Warn("upstream 402; marked credential limited",
+			"cred", cred.ID, "label", cred.Label, "retry_after", retryAt.Format(time.RFC3339))
 	} else if resp.StatusCode == http.StatusOK {
 		_ = creds.MarkSuccess(r.Context(), h.db, cred.ID)
 	} else if resp.StatusCode >= 400 {
