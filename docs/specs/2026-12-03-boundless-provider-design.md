@@ -1,6 +1,6 @@
 # Boundless provider: design
 
-Status: audited (2026-12-03)   Class: architectural
+Status: approved (2026-12-03)   Class: architectural
 Owner decisions so far (all 2026-12-03):
 - Boundless (boundless.network, inference API at `https://api.inference.boundless.network`)
   becomes its own provider type with a fixed endpoint; the operator supplies an API key and
