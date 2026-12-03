@@ -234,7 +234,9 @@ function subCard(r) {
       : r.boundless_credit
         ? `plan read from Boundless ${relTime(tsOf(r.boundless_credit.checked_at))} · tokens metered by this proxy`
         : r.provider === "openrouter" || r.provider === "boundless"
-          ? "credit not read yet · tokens metered by this proxy"
+          ? (r.status === "active" || r.status === "limited"
+            ? "credit not read yet · tokens metered by this proxy"
+            : "credit is not read while the key is out of service · tokens metered by this proxy")
           : noUsageAPI
           ? "metered by this proxy — no quota API upstream"
           : (r.captured_at ? `snapshot ${relTime(tsOf(r.captured_at))}` : "no snapshot yet") }),

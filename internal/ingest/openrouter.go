@@ -119,8 +119,8 @@ func ResolveOpenRouterModels(ctx context.Context, ids []string, stored []creds.M
 }
 
 // CheckCustomModelAliases refuses custom-host model IDs whose advertised name
-// starts with an alias-only prefix (claude-or-, claude-pm-): ForModel would
-// send that name to OpenRouter or Privatemode instead of the host.
+// starts with an alias-only prefix (claude-or-, claude-boundless-,
+// claude-pm-): ForModel would send that name to that provider, not the host.
 func CheckCustomModelAliases(p provider.ID, models []creds.Model) error {
 	for _, m := range models {
 		id := strings.TrimSpace(m.ID)

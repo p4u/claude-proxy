@@ -313,7 +313,9 @@ value claims.
   cooldown, suspension and error streak; models, label, weight, counters and
   conversation bindings are kept. `{ok, id, status}`, never the key. `400`
   for another provider, a blank, duplicate or rejected key (and a
-  provisioning/expired OpenRouter key); `404` unknown id.
+  provisioning/expired OpenRouter key), and also when the provider's free
+  key check cannot be reached (nothing is changed; try again); `404`
+  unknown id.
 - `POST /api/credentials/{id}/models` `{models:[{id,display_name?,context_window?,max_output?}]}`
   → for an OpenRouter or Boundless key: only each `id` is read; IDs are
   resolved against the catalogue as at add time (Boundless: the key's own), a
