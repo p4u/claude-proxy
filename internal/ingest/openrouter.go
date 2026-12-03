@@ -30,13 +30,11 @@ func ImportOpenRouterKey(ctx context.Context, db *store.DB, label, apiKey string
 		return nil, "", err
 	}
 	info, err := openrouter.CheckKey(ctx, apiKey)
-	switch {
-	case err != nil:
+	if err == nil {
+		err = usableOpenRouterKey(info)
+	}
+	if err != nil {
 		return nil, "", err
-	case info.Provisioning:
-		return nil, "", errors.New("OpenRouter provisioning keys cannot run inference")
-	case !info.ExpiresAt.IsZero() && !info.ExpiresAt.After(time.Now()):
-		return nil, "", errors.New("the OpenRouter key has expired")
 	}
 	// Without the catalogue's windows a 1M model would be advertised as 200K,
 	// so the add fails rather than storing bare IDs.
@@ -56,6 +54,26 @@ func ImportOpenRouterKey(ctx context.Context, db *store.DB, label, apiKey string
 		warning = "the OpenRouter key has no credit left; its requests fail until it is topped up"
 	}
 	return c, warning, nil
+}
+
+// usableOpenRouterKey refuses keys that can never run inference.
+func usableOpenRouterKey(info openrouter.KeyInfo) error {
+	switch {
+	case info.Provisioning:
+		return errors.New("OpenRouter provisioning keys cannot run inference")
+	case !info.ExpiresAt.IsZero() && !info.ExpiresAt.After(time.Now()):
+		return errors.New("the OpenRouter key has expired")
+	}
+	return nil
+}
+
+// checkOpenRouterKey verifies a key at /key, for free, as at add time.
+func checkOpenRouterKey(ctx context.Context, apiKey string) error {
+	info, err := openrouter.CheckKey(ctx, apiKey)
+	if err != nil {
+		return err
+	}
+	return usableOpenRouterKey(info)
 }
 
 // ResolveOpenRouterModels maps selected IDs onto OpenRouter's tool-capable

@@ -16,6 +16,8 @@ func ImportSelectedKey(ctx context.Context, db *store.DB, p provider.ID, label, 
 	switch p {
 	case provider.OpenRouter:
 		return ImportOpenRouterKey(ctx, db, label, apiKey, modelIDs, weight)
+	case provider.Boundless:
+		return ImportBoundlessKey(ctx, db, label, apiKey, modelIDs, weight)
 	}
 	return nil, "", fmt.Errorf("%s keys are not added with a model selection", provider.Get(p).Name)
 }
@@ -27,6 +29,8 @@ func ResolveSelectedModels(ctx context.Context, c *creds.Credential, ids []strin
 	switch c.Provider {
 	case provider.OpenRouter:
 		return ResolveOpenRouterModels(ctx, ids, c.Models)
+	case provider.Boundless:
+		return ResolveBoundlessModels(ctx, c.AccessToken, ids, c.Models)
 	}
 	return nil, fmt.Errorf("%s has no model selection", provider.Get(c.Provider).Name)
 }
