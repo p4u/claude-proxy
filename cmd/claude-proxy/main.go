@@ -544,12 +544,12 @@ func addKey(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		return 2
 	}
 	p := provider.ID(*prov)
-	if p == provider.OpenRouter && strings.TrimSpace(*endpoint) != "" {
+	if provider.Get(p).FixedEndpoint && strings.TrimSpace(*endpoint) != "" {
 		fmt.Fprintf(stderr, "add-key: %s has a fixed endpoint\n", provider.Get(p).Name)
 		return 2
 	}
-	if p != provider.OpenRouter && len(models) > 0 {
-		fmt.Fprintln(stderr, "add-key: --model is only for --provider openrouter")
+	if !provider.Get(p).SelectedModels && len(models) > 0 {
+		fmt.Fprintln(stderr, "add-key: --model is only for --provider openrouter or boundless")
 		return 2
 	}
 
@@ -574,8 +574,8 @@ func addKey(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	defer db.Close()
 
 	fmt.Fprintf(stderr, "verifying key with %s...\n", provider.Get(p).Name)
-	if p == provider.OpenRouter {
-		c, warning, err := ingest.ImportOpenRouterKey(ctx, db, *label, apiKey, models, *weight)
+	if provider.Get(p).SelectedModels {
+		c, warning, err := ingest.ImportSelectedKey(ctx, db, p, *label, apiKey, models, *weight)
 		if err != nil {
 			fmt.Fprintf(stderr, "add-key: %v\n", err)
 			return 1

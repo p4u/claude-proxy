@@ -366,9 +366,9 @@ func (m *model) submitInput() (tea.Model, tea.Cmd) {
 			}
 		}
 		m.pendingProvider = p
-		if p == provider.OpenRouter {
+		if pr := provider.Get(p); pr.SelectedModels {
 			// The endpoint is fixed; the models are what the operator picks.
-			m.startInput(inputAPIKeyModels, "OpenRouter model IDs, comma-separated (see creds openrouter-models): ", "")
+			m.startInput(inputAPIKeyModels, pr.Name+" model IDs, comma-separated (see creds "+string(p)+"-models): ", "")
 			m.input.CharLimit = 4096
 			return m, nil
 		}
@@ -399,8 +399,8 @@ func (m *model) submitInput() (tea.Model, tea.Cmd) {
 		m.resetInput()
 		m.busy = true
 		m.status = "verifying API key…"
-		if p == provider.OpenRouter {
-			return m, m.addOpenRouterKey(key, label, models)
+		if provider.Get(p).SelectedModels {
+			return m, m.addSelectedKey(p, key, label, models)
 		}
 		return m, m.addKeyCred(p, key, label, endpoint)
 	case inputEditEndpoint:
@@ -513,12 +513,12 @@ func (m *model) addKeyCred(p provider.ID, apiKey, label, endpoint string) tea.Cm
 	}
 }
 
-// addOpenRouterKey verifies an OpenRouter key at /key and stores it with
-// its models, resolved against OpenRouter's catalogue.
-func (m *model) addOpenRouterKey(apiKey, label string, models []string) tea.Cmd {
+// addSelectedKey verifies a key of a SelectedModels provider for free and
+// stores it with its models, resolved against the provider's catalogue.
+func (m *model) addSelectedKey(p provider.ID, apiKey, label string, models []string) tea.Cmd {
 	db := m.db
 	return func() tea.Msg {
-		c, warning, err := ingest.ImportOpenRouterKey(context.Background(), db, label, apiKey, models, 0)
+		c, warning, err := ingest.ImportSelectedKey(context.Background(), db, p, label, apiKey, models, 0)
 		if err != nil {
 			return actionDoneMsg{err: fmt.Errorf("add key: %w", err)}
 		}

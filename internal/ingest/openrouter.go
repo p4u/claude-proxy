@@ -26,7 +26,7 @@ func ImportOpenRouterKey(ctx context.Context, db *store.DB, label, apiKey string
 	if !hasNonBlank(modelIDs) {
 		return nil, "", errNoOpenRouterModels
 	}
-	if err := checkDuplicateKey(ctx, db, apiKey); err != nil {
+	if err := checkDuplicateKey(ctx, db, apiKey, provider.OpenRouter); err != nil {
 		return nil, "", err
 	}
 	info, err := openrouter.CheckKey(ctx, apiKey)
@@ -114,8 +114,8 @@ func CheckCustomModelAliases(p provider.ID, models []creds.Model) error {
 }
 
 // checkDuplicateKey is provider-blind, but names a custom-host copy of the key
-// so an operator moving it to OpenRouter knows what to delete.
-func checkDuplicateKey(ctx context.Context, db *store.DB, apiKey string) error {
+// so an operator moving it to provider p knows what to delete.
+func checkDuplicateKey(ctx context.Context, db *store.DB, apiKey string, p provider.ID) error {
 	list, err := creds.List(ctx, db)
 	if err != nil {
 		return fmt.Errorf("duplicate check: %w", err)
@@ -125,7 +125,8 @@ func checkDuplicateKey(ctx context.Context, db *store.DB, apiKey string) error {
 			continue
 		}
 		if c.Provider == provider.Custom || c.Provider == provider.CustomOpenAI {
-			return fmt.Errorf("that API key is already stored as custom host %s (%s); delete it first to add the key as OpenRouter", c.Label, c.ID)
+			return fmt.Errorf("that API key is already stored as custom host %s (%s); delete it first to add the key as %s",
+				c.Label, c.ID, provider.Get(p).Name)
 		}
 		return errors.New("that API key is already in the pool")
 	}

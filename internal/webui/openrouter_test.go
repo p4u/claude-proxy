@@ -140,7 +140,7 @@ func TestAddOpenRouterKeyCredential(t *testing.T) {
 	hits := f.keyHits.Load()
 	for payload, want := range map[string]string{
 		`{"provider":"openrouter","api_key":"sk-or-v1-other","endpoint":"https://evil.example","models":["x/small"]}`: "OpenRouter has a fixed endpoint",
-		`{"provider":"glm","api_key":"k","models":["glm-4.7"]}`:                                                       "models are only accepted for OpenRouter keys",
+		`{"provider":"glm","api_key":"k","models":["glm-4.7"]}`:                                                       "models are only accepted for OpenRouter and Boundless keys",
 		`{"provider":"openrouter","api_key":"sk-or-v1-other"}`:                                                        "select at least one OpenRouter model",
 	} {
 		if rec := post("/keys", payload); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), want) {

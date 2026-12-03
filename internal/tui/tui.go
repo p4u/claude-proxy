@@ -54,7 +54,7 @@ const (
 	inputAPIKeyEndpoint
 	inputAPIKeyLabel
 	inputEditEndpoint
-	// OpenRouter asks for model IDs instead of an endpoint.
+	// A SelectedModels provider asks for model IDs instead of an endpoint.
 	inputAPIKeyModels
 )
 
@@ -88,7 +88,7 @@ type model struct {
 	pendingJSON  string
 	// pendingProvider carries the inferred provider across the API-key steps.
 	pendingProvider provider.ID
-	// pendingModels carries an OpenRouter key's model IDs to the label step.
+	// pendingModels carries a selection key's model IDs to the label step.
 	pendingModels []string
 
 	confirm     bool
