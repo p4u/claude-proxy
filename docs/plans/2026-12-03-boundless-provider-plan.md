@@ -109,19 +109,18 @@ Line numbers are in the tree after all tasks.
 |---|---|---|---|
 | 1 flags and modelmeta (OpenRouter only) | none | internal/modelmeta/{modelmeta.go,modelmeta_test.go} (new), internal/openrouter/openrouter.go, internal/provider/provider.go, internal/provider/flags_test.go (new), internal/proxy/{proxy.go,openaiapi.go,models1m.go}, internal/proxy/openrouter.go (deleted), internal/proxy/{selected.go,selected_test.go} (new), internal/pool/pool.go | none |
 | 2 by-name sites in ingest, web, CLI, TUI | 1 | internal/ingest/{apikey.go,openrouter.go}, internal/ingest/{selected.go,selected_test.go} (new), internal/webui/{creds.go,openrouter_test.go}, cmd/claude-proxy/main.go, cmd/claude-proxy/selected_test.go (new), internal/tui/{tui.go,update.go} | none |
-| 3 Boundless registry entry | 2 | internal/provider/provider.go, internal/provider/{flags_test.go,openrouter_test.go}, internal/provider/boundless_test.go (new) | 4 |
-| 4 internal/boundless | 1 | internal/boundless/{boundless.go,credit.go,boundless_test.go} (new) | 3 |
-| 5 Boundless import and Replace key core | 3, 4 | internal/creds/creds.go, internal/creds/replacekey_test.go (new), internal/ingest/{openrouter.go,selected.go}, internal/ingest/{boundless.go,boundless_test.go,replacekey.go,replacekey_test.go} (new) | 6, 7 |
-| 6 proxy: Boundless routing, capture, 402 | 3, 4 | internal/proxy/selected.go, internal/proxy/boundless_test.go (new), internal/pool/boundless_test.go (new) | 5, 7 |
-| 7 TUI detection fix and boundless flow | 5 | internal/tui/update.go, internal/tui/openrouter_test.go, internal/tui/boundless_test.go (new) | 6, 8, 10 |
-| 8 web API | 5 | internal/webui/{webui.go,creds.go,usage.go,openrouter.go}, internal/webui/{boundless.go,boundless_test.go} (new) | 6, 7, 10 |
-| 9 web UI | 8 | internal/webui/static/js/{providers.js,api.js,mock.js,pages/credentials.js,pages/usage.js} | 10 |
-| 10 CLI | 5 | cmd/claude-proxy/main.go, cmd/claude-proxy/boundless_test.go (new) | 6, 7, 8, 9 |
+| 3 Boundless registry entry | 2 | internal/provider/provider.go, internal/provider/{flags_test.go,openrouter_test.go}, internal/provider/boundless_test.go (new) | none |
+| 4 internal/boundless | 1, 3 | internal/boundless/{boundless.go,credit.go,boundless_test.go} (new) | none |
+| 5 Boundless import and Replace key core | 3, 4 | internal/creds/creds.go, internal/creds/replacekey_test.go (new), internal/ingest/{openrouter.go,selected.go}, internal/ingest/{boundless.go,boundless_test.go,replacekey.go,replacekey_test.go} (new) | none |
+| 6 proxy: Boundless routing, capture, 402 | 3, 4, 5 | internal/proxy/selected.go, internal/proxy/boundless_test.go (new), internal/pool/boundless_test.go (new) | none |
+| 7 TUI detection fix and boundless flow | 5 | internal/tui/update.go, internal/tui/openrouter_test.go, internal/tui/boundless_test.go (new) | none |
+| 8 web API | 5 | internal/webui/{webui.go,creds.go,usage.go,openrouter.go}, internal/webui/{boundless.go,boundless_test.go} (new) | none |
+| 9 web UI | 8 | internal/webui/static/js/{providers.js,api.js,mock.js,pages/credentials.js,pages/usage.js} | none |
+| 10 CLI | 5 | cmd/claude-proxy/main.go, cmd/claude-proxy/boundless_test.go (new) | none |
 | 11 docs | 1-10 | CLAUDE.md, README.md, docs/WEBUI.md | none |
 
-Execution order: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11. Prefer strictly sequential runs in the main checkout: a worktree
-starts from main, not from this branch, so parallel worktree runs need a rebase first (the OpenRouter delivery lost a
-dispatch to this). Tasks marked parallel share no file and every block applies cleanly in plan order.
+Execution order: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, strictly sequential in the main checkout (preflight F3). Do not
+dispatch two tasks at once: every patch is a diff against the tree left by the task before it.
 
 AC map: AC1 → 1, 3; AC2 → 4 (and 1 for the shared sanitising); AC3 → 2, 5; AC4 → 1, 6; AC5 → 1, 6; AC6 → 8; AC7 → 9;
 AC8 → 7, 10; AC9 → 1, 2 (refactor with OpenRouter as the only flagged provider; every OpenRouter test green after each
@@ -6180,34 +6179,41 @@ Interfaces this task provides to later tasks: none.
 2. AC11 live check with the owner's Boundless key, on the branch head, BEFORE merge (controller with the owner; nothing
    leaves the host except calls to Boundless). All paths under `~/.cache/claude-proxy/boundless-live/`:
    ```bash
-   mkdir -p ~/.cache/claude-proxy/boundless-live/claude && cd ~/.cache/claude-proxy/boundless-live
+   L=~/.cache/claude-proxy/boundless-live; mkdir -p $L/claude $L/work && touch $L/work/a.txt $L/work/b.txt && cd $L
    go build -o ./claude-proxy /home/p4u/claude-proxy/cmd/claude-proxy
-   ( umask 077; cat > key.txt )        # paste the key, Ctrl-D; file mode 600
+   # The owner saves the key outside the work dir, mode 600: ~/.cache/claude-proxy/boundless-live/key.txt
+   # (the controller fixes the mode if needed; claude -p runs in $L/work, which holds only a.txt and b.txt)
    ./claude-proxy creds boundless-models --db ./live.db < key.txt     # note every kept model's CONTEXT; a 0 means no max_input_tokens: record which
    ./claude-proxy creds add-key --db ./live.db --provider boundless --label live \
      --model z-ai/glm-5.3-flash --model moonshotai/kimi-k3.1-pro < key.txt   # two ZDR IDs from the list above
-   ./claude-proxy users create --name live --db ./live.db               # prints the user token: TOK
+   ./claude-proxy users create --name live --db ./live.db | sed 's/.*token=//' > tok.txt   # TOK=$(cat $L/tok.txt) in every later command
    CLAUDE_PROXY_UI_PASSWORD=live-check CLAUDE_PROXY_PROMPT_RETENTION_DAYS=7 \
-     ./claude-proxy serve --addr 127.0.0.1:18799 --db ./live.db > serve.log 2>&1 &
+     ./claude-proxy serve --addr 127.0.0.1:18799 --db ./live.db > serve.log 2>&1 & echo $! > srv.pid
    curl -s -H "Authorization: Bearer $TOK" http://127.0.0.1:18799/v1/models | jq -r '.data[].id' | grep boundless
    ```
    Expect `claude-boundless-<id>` for both models, plus `[1m]` for one whose window is ≥1M. Then for each of the two
    models, a tool-using turn through Claude Code with an isolated config:
    ```bash
-   CLAUDE_CONFIG_DIR=$PWD/claude ANTHROPIC_BASE_URL=http://127.0.0.1:18799 ANTHROPIC_AUTH_TOKEN=$TOK \
+   cd $L/work && CLAUDE_CONFIG_DIR=$L/claude ANTHROPIC_BASE_URL=http://127.0.0.1:18799 ANTHROPIC_AUTH_TOKEN=$TOK \
    CLAUDE_CODE_USE_GATEWAY=1 CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1 \
    ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-boundless-<id> \
      claude -p --model claude-boundless-<id> "Use the Glob tool to list *.txt in this directory, then say how many there are."
    ```
    Expect a correct answer and, in `serve.log`, a `bind … provider=boundless` line and `forwarded … status=200`
-   with a tool_use round trip (two requests). Then:
+   with a tool_use round trip (two requests); the expected answer is 2 files. Then one more turn on the model whose
+   window is ≥1M, picked through its 1M row: `claude -p --model 'claude-boundless-<1M id>[1m]' "Use the Glob tool to
+   list *.txt in this directory, then say how many there are."` (same environment). Expect a correct answer and
+   `forwarded … status=200`. A 4xx from Boundless here blocks the merge: record the status and error type in the ledger
+   and return to the controller (preflight F4). Then:
    - `/openai/v1`: `curl -s -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' http://127.0.0.1:18799/openai/v1/chat/completions -d '{"model":"boundless/<id>","max_tokens":400,"messages":[{"role":"user","content":"say ok"}]}'` → 200 (reasoning models need `max_tokens` ≥ 400).
    - Unselected: the same with `"model":"boundless/claude-fable-5.2"` → 404 `model_not_found`, `X-Router-Reason: model-not-selected`, nothing sent to Boundless.
-   - Card: `curl -s -c jar -H 'Content-Type: application/json' -d '{"password":"live-check"}' http://127.0.0.1:18799/api/login` then `curl -s -b jar http://127.0.0.1:18799/api/usage/current | jq '.[] | select(.provider=="boundless") | .boundless_credit'` → plan (name, allowance, used, period_end) and balance.
+   - Card: `curl -s -c jar -H 'Content-Type: application/json' -d '{"password":"live-check"}' http://127.0.0.1:18799/api/login` then `curl -s -b jar http://127.0.0.1:18799/api/usage/current | jq '.[] | select(.provider=="boundless") | .boundless_credit'` → plan (name, allowance, used, period_end) and balance. Also record `.key_limit_usd` and whether the add printed a
+     warning: for a key without a budget the expected result is no `key_limit_usd` and no warning; `0` or a warning
+     with allowance left stops the merge (controller rules a limit ≤ 0 reads as no limit, follow-up task; preflight F7).
    - Replace key with the same key: `./claude-proxy creds replace-key <cred id> --db ./live.db < key.txt` while the server runs → `status=active  models=2`; `creds list` shows the same models.
    - `sqlite3 live.db "SELECT COUNT(*) FROM prompt_log WHERE conv_id LIKE 'boundless:%'; SELECT COUNT(*) FROM conversation_message WHERE conv_id LIKE 'boundless:%'"` → `0` and `0` (or the same through an alpine container, read-only).
    - `grep -c -F -f key.txt serve.log` → `0` (the key never in the log).
-   Then stop the server (`kill %1`), and `rm -rf ~/.cache/claude-proxy/boundless-live` (removes the key file, the
+   Then stop the server (`kill "$(cat $L/srv.pid)"`), and `rm -rf ~/.cache/claude-proxy/boundless-live` (removes the key file, the
    database and the Claude config). Record the result, every kept model without `max_input_tokens`, and Boundless's
    answer codes seen, in the ledger.
 3. **Owner OK required** before merging. Then: `git fetch origin && git checkout main && git merge --ff-only origin/main`,
