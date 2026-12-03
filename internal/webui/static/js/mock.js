@@ -35,6 +35,23 @@ const CREDS = [
   { id: "cred_or02", label: "openrouter-team", type: "", weight: 1, status: "active",
     provider: "openrouter", endpoint: "https://openrouter.ai/api",
     models: [{ id: "anthropic/claude-opus-4.5", display_name: "Anthropic: Claude Opus 4.5", context_window: 1000000, max_output: 64000 }] },
+  // Boundless: the first key has a plan, a key budget and a stored model that
+  // Boundless no longer offers as zero-retention (the picker lists it
+  // unticked); the second has credit but no plan; the third key expired, so
+  // it is revoked and has no reading (Replace key restores it).
+  { id: "cred_bl01", label: "boundless-team", type: "", weight: 1, status: "active",
+    provider: "boundless", endpoint: "https://api.inference.boundless.network",
+    models: [
+      { id: "z-ai/glm-5.3-flash", display_name: "z-ai/glm-5.3-flash", context_window: 202752 },
+      { id: "moonshotai/kimi-k3.1-pro", display_name: "moonshotai/kimi-k3.1-pro", context_window: 1048576 },
+      { id: "retired/zdr-model", display_name: "retired/zdr-model", context_window: 131072 },
+    ] },
+  { id: "cred_bl02", label: "boundless-credit", type: "", weight: 1, status: "active",
+    provider: "boundless", endpoint: "https://api.inference.boundless.network",
+    models: [{ id: "z-ai/glm-5.3", display_name: "z-ai/glm-5.3", context_window: 1048576 }] },
+  { id: "cred_bl03", label: "boundless-expired", type: "", weight: 1, status: "revoked",
+    provider: "boundless", endpoint: "https://api.inference.boundless.network",
+    models: [{ id: "z-ai/glm-5.3-flash", display_name: "z-ai/glm-5.3-flash", context_window: 202752 }] },
 ];
 
 // GET /api/openrouter/models: OpenRouter's tool-capable catalogue, prices in
@@ -72,6 +89,56 @@ function resolveOpenRouter(ids, stored = []) {
   }
   return out.length ? { models: out } : { error: "select at least one OpenRouter model" };
 }
+
+// POST /api/boundless/models: a key's zero-retention catalogue with tool
+// calling. Boundless publishes no names, so the name is the ID; one model
+// publishes no window ("ctx unknown").
+const BOUNDLESS_MODELS = [
+  { id: "deepseek/deepseek-v4", name: "deepseek/deepseek-v4", context_length: 163840, max_output: 0, prompt_usd_per_mtok: 0.3, completion_usd_per_mtok: 1.2 },
+  { id: "moonshotai/kimi-k3.1-pro", name: "moonshotai/kimi-k3.1-pro", context_length: 1048576, max_output: 0, prompt_usd_per_mtok: 0.9, completion_usd_per_mtok: 3.6 },
+  { id: "qwen/qwen3.8-coder", name: "qwen/qwen3.8-coder", context_length: 0, max_output: 0, prompt_usd_per_mtok: 0.25, completion_usd_per_mtok: 1 },
+  { id: "z-ai/glm-5.3", name: "z-ai/glm-5.3", context_length: 1048576, max_output: 0, prompt_usd_per_mtok: 0.6, completion_usd_per_mtok: 2.2 },
+  { id: "z-ai/glm-5.3-flash", name: "z-ai/glm-5.3-flash", context_length: 202752, max_output: 0, prompt_usd_per_mtok: 0.4, completion_usd_per_mtok: 1.6 },
+];
+
+// Mirrors ingest.ResolveBoundlessModels: catalogue metadata wins, a bare alias
+// resolves to its one namespaced twin, a stored model that left the
+// catalogue is kept only when ticked again, anything else is refused.
+function resolveBoundless(ids, stored = []) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of ids || []) {
+    const id = String(raw || "").trim();
+    const low = id.toLowerCase();
+    if (!id) continue;
+    let m = BOUNDLESS_MODELS.find((x) => x.id.toLowerCase() === low);
+    if (!m && !id.includes("/")) {
+      const twins = BOUNDLESS_MODELS.filter((x) => x.id.toLowerCase().endsWith("/" + low));
+      if (twins.length === 1) m = twins[0];
+    }
+    if (m) {
+      if (!seen.has(m.id.toLowerCase())) {
+        seen.add(m.id.toLowerCase());
+        out.push({ id: m.id, display_name: m.name, context_window: m.context_length, max_output: m.max_output });
+      }
+      continue;
+    }
+    const kept = stored.find((x) => x.id.toLowerCase() === low);
+    if (kept) { if (!seen.has(low)) { seen.add(low); out.push(kept); } continue; }
+    return { error: `not a Boundless zero-retention model with tool calling: ${id}` };
+  }
+  return out.length ? { models: out } : { error: "select at least one Boundless model" };
+}
+
+// Plan and credit blocks for Boundless cards, as /api/usage/current sends
+// them in boundless_credit. The revoked key has no reading.
+const BOUNDLESS_CREDIT = {
+  cred_bl01: { balance_usd: 12.5, key_limit_usd: 50, key_spent_usd: 7.25,
+    plan: { name: "Pro", allowance_usd: 100, used_usd: 40.5, left_usd: 59.5, percent: 40.5,
+      period_end: new Date(Date.now() + 18 * 86400e3).toISOString(), status: "active" },
+    checked_at: new Date(Date.now() - 25e3).toISOString() },
+  cred_bl02: { balance_usd: 4.8, key_spent_usd: 1.1, checked_at: new Date(Date.now() - 25e3).toISOString() },
+};
 
 // Credit blocks for the Subscriptions page, as /api/usage/current sends them.
 const OPENROUTER_CREDIT = {
@@ -633,6 +700,7 @@ const DB = {
         saturated,
       },
       credit: OPENROUTER_CREDIT[c.id],
+      boundless_credit: c.status === "active" || c.status === "limited" ? BOUNDLESS_CREDIT[c.id] : undefined,
     }));
     // Codex accounts appear as siblings of Anthropic subs, with per-account
     // quota lifted from the sidecar's X-Codex-* signals (5h/7d, resets_at,
@@ -727,7 +795,7 @@ const DB = {
       id: c.id, label: c.label, subscription_type: c.type, rate_limit_tier: c.tier || "", status: c.status, weight: c.weight,
       provider: providerOf(c), has_usage_api: hasUsageAPI(c),
       endpoint: endpointOf(c), endpoint_name: endpointNameOf(c),
-      endpoint_editable: !hasUsageAPI(c) && providerOf(c) !== "openrouter",
+      endpoint_editable: !hasUsageAPI(c) && providerOf(c) !== "openrouter" && providerOf(c) !== "boundless",
       models: c.models || [],
       ...(c.status === "suspended" ? { status_reason: c.status_reason, status_since: c.status_since } : {}),
       request_count: [8200, 5400, 1200, 3600, 40, 970, 0, 0, 260][i], last_request_at: c.status === "disabled" ? null : now - 60 * (i + 1),
@@ -1062,8 +1130,9 @@ window.fetch = async (input, init = {}) => {
       const c = CREDS.find((x) => x.id === decodeURIComponent(mdl[1]));
       if (!c) return json({ error: "not found" }, 404);
       const p = providerOf(c);
-      if (p === "openrouter") {
-        const r = resolveOpenRouter((b.models || []).map((m) => m.id), c.models || []);
+      if (p === "openrouter" || p === "boundless") {
+        const ids = (b.models || []).map((m) => m.id);
+        const r = p === "openrouter" ? resolveOpenRouter(ids, c.models || []) : resolveBoundless(ids, c.models || []);
         if (r.error) return json({ error: r.error }, 400);
         c.models = r.models;
         return json({ ok: true, id: c.id, models: r.models });
@@ -1086,6 +1155,41 @@ window.fetch = async (input, init = {}) => {
       }
       c.models = out;
       return json({ ok: true, id: c.id, models: out });
+    }
+    // Replace key, mirroring ingest.ReplaceKey: OpenRouter and Boundless only;
+    // a key containing "bad" stands in for one the provider rejects.
+    const rk = path.match(/^\/credentials\/([^/]+)\/key$/);
+    if (rk && method === "POST") {
+      const b = JSON.parse(init.body || "{}");
+      const c = CREDS.find((x) => x.id === decodeURIComponent(rk[1]));
+      if (!c) return json({ error: "credential not found" }, 404);
+      const p = providerOf(c);
+      if (p !== "openrouter" && p !== "boundless") return json({ error: "replace key is only for OpenRouter and Boundless credentials" }, 400);
+      const key = String(b.api_key || "").trim();
+      if (!key) return json({ error: "API key is empty" }, 400);
+      if (/bad/i.test(key)) {
+        return json({ error: p === "boundless" ? "the API key was rejected by Boundless" : "OpenRouter rejected the API key" }, 400);
+      }
+      c.status = "active";
+      delete c.status_reason;
+      delete c.status_since;
+      return json({ ok: true, id: c.id, status: c.status });
+    }
+    // POST /api/boundless/models: exactly one of api_key and credential_id;
+    // a credential must be a Boundless one. A key containing "bad" is rejected.
+    if (path === "/boundless/models" && method === "POST") {
+      const b = JSON.parse(init.body || "{}");
+      const key = String(b.api_key || "").trim();
+      const id = String(b.credential_id || "").trim();
+      if (!key === !id) return json({ error: "send exactly one of api_key and credential_id" }, 400);
+      if (id) {
+        const c = CREDS.find((x) => x.id === id);
+        if (!c) return json({ error: "credential not found" }, 404);
+        if (providerOf(c) !== "boundless") return json({ error: "not a Boundless credential" }, 400);
+      } else if (/bad/i.test(key)) {
+        return json({ error: "Boundless rejected the API key" }, 400);
+      }
+      return json(BOUNDLESS_MODELS);
     }
     const epm = path.match(/^\/credentials\/([^/]+)\/endpoint$/);
     if (epm && method === "POST") {
@@ -1142,7 +1246,20 @@ window.fetch = async (input, init = {}) => {
         const warning = /empty/i.test(b.api_key) ? "the OpenRouter key has no credit left; its requests fail until it is topped up" : undefined;
         return json({ ok: true, id: c.id, label: c.label, provider: c.provider, weight: c.weight, models: c.models, warning });
       }
-      if ((b.models || []).length) return json({ error: "models are only accepted for OpenRouter keys" }, 400);
+      if (b.provider === "boundless") {
+        if (b.endpoint) return json({ error: "Boundless has a fixed endpoint" }, 400);
+        const r = resolveBoundless(b.models);
+        if (r.error) return json({ error: r.error }, 400);
+        const c = { id: "cred_" + Math.random().toString(36).slice(2, 6), label: b.label || "boundless",
+          type: "", weight: b.weight || 1, status: "active", provider: "boundless",
+          endpoint: "https://api.inference.boundless.network", models: r.models };
+        CREDS.push(c);
+        // A key named like "…empty…" stands in for one with nothing left to spend.
+        const warning = /empty/i.test(b.api_key)
+          ? "the Boundless key has no allowance or credit left; its requests fail until the plan renews or it is topped up" : undefined;
+        return json({ ok: true, id: c.id, label: c.label, provider: c.provider, weight: c.weight, models: c.models, warning });
+      }
+      if ((b.models || []).length) return json({ error: "models are only accepted for OpenRouter and Boundless keys" }, 400);
       if (!b.endpoint) return json({ error: "endpoint is required" }, 400);
       const c = {
         id: "cred_" + Math.random().toString(36).slice(2, 6),

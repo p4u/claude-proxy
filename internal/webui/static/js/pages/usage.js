@@ -131,10 +131,42 @@ function creditRow(c) {
   ]);
 }
 
+// plainRow is a metered-style row with no bar, for an amount with nothing to
+// fill against.
+function plainRow(label, value) {
+  return el("div", { class: "metered" }, [
+    el("div", { class: "meter__top" }, [
+      el("span", { class: "meter__label", text: label }),
+      el("span", { class: "meter__pct", text: value }),
+    ]),
+  ]);
+}
+
+// boundlessRows shows a Boundless key's plan allowance as a meter filled to
+// used / allowance, then its credit balance and, when the key has one, its
+// own budget. Display only: none of it feeds selection.
+function boundlessRows(b) {
+  const rows = [];
+  const plan = b.plan;
+  if (plan && Number(plan.allowance_usd) > 0) {
+    const used = Number(plan.used_usd) || 0;
+    const detail = [`${usd(used)} of ${usd(plan.allowance_usd)}`];
+    if (plan.period_end) {
+      detail.push("resets " + new Date(plan.period_end).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }));
+    }
+    if (plan.status && plan.status !== "active") detail.push(plan.status);
+    rows.push(meter({ label: plan.name || "Plan", value: Math.min(100, (used / plan.allowance_usd) * 100), resets: detail.join(" · ") }));
+  }
+  rows.push(plainRow("Credit balance", usd(b.balance_usd)));
+  if (b.key_limit_usd != null) rows.push(plainRow("Key budget", `${usd(b.key_spent_usd)} of ${usd(b.key_limit_usd)}`));
+  return rows;
+}
+
 // meteredRows renders observed token usage in the same slot the utilization
 // meters occupy, so the card reads consistently across providers. An
-// OpenRouter key's credit, when read, comes first.
-function meteredRows(m, credit) {
+// OpenRouter key's credit, or a Boundless key's plan and credit, when read,
+// comes first.
+function meteredRows(m, credit, boundlessCredit) {
   const w = (label, d) => {
     d = d || {};
     const total = (d.input_tokens || 0) + (d.output_tokens || 0) +
@@ -151,6 +183,7 @@ function meteredRows(m, credit) {
   };
   return el("div", { class: "sub-card__meters" }, [
     credit ? creditRow(credit) : null,
+    ...(boundlessCredit ? boundlessRows(boundlessCredit) : []),
     w("5-hour window", m?.five_hour),
     w("7-day window", m?.seven_day),
   ]);
@@ -193,14 +226,16 @@ function subCard(r) {
     // observed, and there is no bar — there is no published allowance to fill
     // against, and inventing one would read as authoritative when it is not.
     noUsageAPI
-      ? meteredRows(r.metered, r.credit)
+      ? meteredRows(r.metered, r.credit, r.boundless_credit)
       : el("div", { class: "sub-card__meters" }, quotaMeters(r, five, seven, scoped)),
     sel ? selectionRow(sel) : null,
     el("div", { class: "sub-card__foot", text: r.credit
       ? `credit read from OpenRouter ${relTime(tsOf(r.credit.checked_at))} · tokens metered by this proxy`
-      : noUsageAPI
-        ? "metered by this proxy — no quota API upstream"
-        : (r.captured_at ? `snapshot ${relTime(tsOf(r.captured_at))}` : "no snapshot yet") }),
+      : r.boundless_credit
+        ? `plan read from Boundless ${relTime(tsOf(r.boundless_credit.checked_at))} · tokens metered by this proxy`
+        : noUsageAPI
+          ? "metered by this proxy — no quota API upstream"
+          : (r.captured_at ? `snapshot ${relTime(tsOf(r.captured_at))}` : "no snapshot yet") }),
   ]);
 }
 

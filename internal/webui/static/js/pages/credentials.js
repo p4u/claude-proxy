@@ -151,7 +151,7 @@ async function loadEndpoints() {
 }
 
 const PROVIDER_LABELS = {
-  anthropic: "Anthropic", glm: "GLM", mimo: "MiMo", privatemode: "Privatemode", openrouter: "OpenRouter",
+  anthropic: "Anthropic", glm: "GLM", mimo: "MiMo", privatemode: "Privatemode", openrouter: "OpenRouter", boundless: "Boundless",
   custom: "Custom Anthropic", custom_openai: "Custom OpenAI", codex: "OpenAI Codex", gemini: "Google Gemini",
 };
 function providerLabel(id) {
@@ -250,9 +250,12 @@ function credCard(c, root) {
       label: "Edit models",
       onClick: () => editModelsModal(c, root),
     }] : []),
-    ...(c.provider === "openrouter" ? [{
+    ...(Object.hasOwn(PICKERS, c.provider) ? [{
       label: "Edit models",
-      onClick: () => openRouterModelsModal(c, root),
+      onClick: () => selectionModelsModal(c, root),
+    }, {
+      label: "Replace key",
+      onClick: () => replaceKeyModal(c, root),
     }] : []),
     ...(!isKey ? [
       {
@@ -594,7 +597,13 @@ const KINDS = {
     label: "OpenRouter",
     blurb: "An OpenRouter API key, billed per token from its credit. Only the models ticked below are offered and served; non-Anthropic models depend on OpenRouter's translation for Claude Code.",
     keyHelp: "From openrouter.ai → Keys. Checked against OpenRouter's key endpoint, which spends nothing, before it is stored.",
-    openRouter: true,
+    picker: "openrouter",
+  },
+  boundless: {
+    label: "Boundless",
+    blurb: "A Boundless API key, billed against its team's plan allowance and credit. Only zero-retention models with tool calling are offered, and only the ones ticked below are served. Prompts sent through it are never stored by this proxy.",
+    keyHelp: "From boundless.network. Keys expire 1 to 90 days after they are created: create a 90-day key, and use Replace key on its card when it expires. Checked against Boundless's credits endpoint, which spends nothing.",
+    picker: "boundless",
   },
   custom: {
     label: "Custom Anthropic API Host",
@@ -632,7 +641,8 @@ function field(labelText, control, help) {
 }
 
 function setHelp(row, text) {
-  const p = row.querySelector(".field-help");
+  // The row's own help line: a picker inside the row has its own.
+  const p = row.querySelector(":scope > .field-help");
   if (p) p.textContent = text || "";
 }
 
@@ -738,12 +748,20 @@ function addCredentialModal(root) {
   const modelsRow = field("Models", models,
     "Left blank, the host is asked what it serves. Append [ctx] or [ctx/max_output] per model to declare context sizes the host doesn't publish itself — accepts 262000, 262k, 1M, etc. Claude Code uses these for its context management.");
   const planRow = field("Plan", plan, "Display only — it does not affect routing.");
-  // The OpenRouter picker loads OpenRouter's catalogue, so it is built only
-  // when that type is chosen.
-  const orSlot = el("div", { class: "or-picker-slot" });
-  const orRow = field("Models", orSlot,
-    "Tick the models this key serves. They appear in Claude Code's /model picker as claude-or-<id> and on the OpenAI API as openrouter/<id>.");
-  let orPicker = null;
+  // A model picker loads its provider's catalogue, so it is built only when
+  // that type is chosen; Boundless's waits for the key, which scopes it.
+  const pickSlot = el("div", { class: "or-picker-slot" });
+  const pickRow = field("Models", pickSlot, "");
+  const pickers = {};
+  let picker = null;
+  const newPicker = (k) => (k === "boundless"
+    ? modelPicker(k, {
+      onLoad: () => {
+        if (!key.value.trim()) throw new Error("enter the API key first");
+        return api.boundlessModels({ api_key: key.value.trim() });
+      },
+    })
+    : modelPicker(k, { load: api.openRouterModels }));
 
   const advanced = el("details", { class: "form-adv" }, [
     el("summary", { text: "Advanced" }),
@@ -774,7 +792,7 @@ function addCredentialModal(root) {
   };
 
   const body = el("div", { class: "form" }, [
-    kindRow, method.root, claudeFlow.root, endpointRow, keyRow, jsonRow, modelsRow, orRow, advanced, probe.root,
+    kindRow, method.root, claudeFlow.root, endpointRow, keyRow, jsonRow, modelsRow, pickRow, advanced, probe.root,
     ...Object.values(flows).map((f) => f.root), err,
   ]);
 
@@ -828,9 +846,9 @@ function addCredentialModal(root) {
           models: models.value.split(",").map(parseModelSpec).filter(Boolean),
           weight: Number(weight.value) || 0,
         });
-      } else if (k === "openrouter") {
+      } else if (KINDS[k].picker) {
         if (!key.value.trim()) throw new Error("Enter the API key.");
-        const ids = orPicker ? orPicker.ids() : [];
+        const ids = picker ? picker.ids() : [];
         if (!ids.length) throw new Error("Tick at least one model.");
         const out = await api.addKey({
           provider: k,
@@ -869,16 +887,20 @@ function addCredentialModal(root) {
     err.textContent = "";
     if (methodOnly) return;
     setHelp(kindRow, cfg.blurb);
-    // OpenRouter's endpoint is fixed: no endpoint field, nothing to test.
-    endpointRow.hidden = !!cfg.needsJSON || !!cfg.managedOAuth || !!cfg.openRouter;
+    // A picker provider's endpoint is fixed: no endpoint field, nothing to test.
+    endpointRow.hidden = !!cfg.needsJSON || !!cfg.managedOAuth || !!cfg.picker;
     keyRow.hidden = !!cfg.needsJSON || !!cfg.managedOAuth;
     modelsRow.hidden = !cfg.models;
     planRow.hidden = !cfg.plan;
-    testBtn.hidden = !!cfg.needsJSON || !!cfg.managedOAuth || !!cfg.openRouter;
-    orRow.hidden = !cfg.openRouter;
-    if (cfg.openRouter && !orPicker) {
-      orPicker = openRouterPicker();
-      orSlot.append(orPicker.root);
+    testBtn.hidden = !!cfg.needsJSON || !!cfg.managedOAuth || !!cfg.picker;
+    pickRow.hidden = !cfg.picker;
+    clear(pickSlot);
+    picker = null;
+    if (cfg.picker) {
+      pickers[k] ||= newPicker(k);
+      picker = pickers[k];
+      pickSlot.append(picker.root);
+      setHelp(pickRow, PICKERS[k].help);
     }
     advanced.hidden = !!cfg.managedOAuth;
     for (const [ch, flow] of Object.entries(flows)) {
@@ -1325,29 +1347,58 @@ function editModelsModal(c, root) {
 }
 
 // ---------------------------------------------------------------------------
-// OpenRouter model picker — search OpenRouter's tool-capable catalogue and tick
-// the models a key serves. Ticked rows stay listed above the search results.
+// Model picker — search a provider's catalogue (OpenRouter's tool-capable
+// models, a Boundless key's zero-retention ones) and tick the models a key
+// serves. Ticked rows stay listed above the search results.
 // ---------------------------------------------------------------------------
 
 // Below this many tokens Claude Code's own context management struggles; the
 // row stays selectable but says so.
 const SMALL_CONTEXT = 200_000;
 
-// openRouterPicker renders the picker. stored is the credential's current
-// models ({id, display_name, context_window}), pre-ticked; those OpenRouter
-// no longer offers are listed apart and drop out when unticked.
-function openRouterPicker(stored = []) {
+// Per-provider picker wording. keepGone: a stored model the catalogue no
+// longer offers starts ticked (OpenRouter) or unticked (Boundless, where it
+// may have stopped being zero-retention), so saving without re-ticking drops it.
+const PICKERS = {
+  openrouter: {
+    name: "OpenRouter",
+    help: "Tick the models this key serves. They appear in Claude Code's /model picker as claude-or-<id> and on the OpenAI API as openrouter/<id>.",
+    gone: "No longer offered by OpenRouter",
+    keepGone: true,
+  },
+  boundless: {
+    name: "Boundless",
+    help: "Load the key's zero-retention models with tool calling, then tick the ones it serves. They appear in Claude Code's /model picker as claude-boundless-<id> and on the OpenAI API as boundless/<id>. Every key of the team serves every ticked model.",
+    gone: "No longer offered as a zero-retention model by Boundless",
+    keepGone: false,
+  },
+};
+
+// modelPicker renders the picker of a provider in PICKERS. stored is the
+// credential's current models ({id, display_name, context_window}), ticked
+// unless keepGone says otherwise. load fetches the catalogue at once; onLoad
+// instead backs a "Load models" button and returns the fetch (or throws).
+function modelPicker(provider, { stored = [], load = null, onLoad = null } = {}) {
+  const cfg = PICKERS[provider];
   const selected = new Map(stored.map((m) => [m.id.toLowerCase(), m.id]));
   let catalogue = [];
   let offered = new Set();
+  let loaded = false;
   const search = el("input", {
     class: "input", type: "search", spellcheck: "false", autocomplete: "off",
-    placeholder: "Search by ID or name", "aria-label": "Search OpenRouter models",
+    placeholder: "Search by ID or name", "aria-label": `Search ${cfg.name} models`,
   });
   const count = el("span", { class: "or-picker__count", "aria-live": "polite" });
-  const status = el("p", { class: "field-help", text: "Loading OpenRouter's models…" });
-  const list = el("div", { class: "or-picker__list", role: "group", "aria-label": "OpenRouter models" });
-  const root = el("div", { class: "or-picker" }, [el("div", { class: "or-picker__bar" }, [search, count]), status, list]);
+  const status = el("p", { class: "field-help", text: onLoad
+    ? "Enter the API key, then load the models it may serve."
+    : `Loading ${cfg.name}'s models…` });
+  const list = el("div", { class: "or-picker__list", role: "group", "aria-label": `${cfg.name} models` });
+  const loadBtn = onLoad ? button("Load models", { onClick: () => {
+    let p;
+    try { p = onLoad(); } catch (e) { fail(e); return; }
+    fetchFrom(p);
+  } }) : null;
+  const root = el("div", { class: "or-picker" }, [el("div", { class: "or-picker__bar" }, [search, loadBtn, count]), status, list]);
   const price = (n) => (Number(n) > 0 ? "$" + Number(n).toFixed(Number(n) < 1 ? 3 : 2) : "—");
   const showCount = () => { count.textContent = `${selected.size} selected`; };
 
@@ -1374,6 +1425,8 @@ function openRouterPicker(stored = []) {
 
   function draw() {
     clear(list);
+    showCount();
+    if (!loaded) return;
     const q = search.value.trim().toLowerCase();
     const picked = catalogue.filter((m) => selected.has(m.id.toLowerCase()));
     const gone = stored.filter((m) => !offered.has(m.id.toLowerCase()));
@@ -1383,32 +1436,48 @@ function openRouterPicker(stored = []) {
       list.append(el("div", { class: "or-picker__group", text: "Selected" }), ...picked.map((m) => row(m, false)));
     }
     if (gone.length) {
-      list.append(el("div", { class: "or-picker__group", text: "No longer offered by OpenRouter" }),
-        ...gone.map((m) => row(m, true)));
+      list.append(el("div", { class: "or-picker__group", text: cfg.gone }), ...gone.map((m) => row(m, true)));
     }
     list.append(el("div", { class: "or-picker__group", text: q ? `${rest.length} matching` : `All models (${rest.length})` }),
       ...rest.map((m) => row(m, false)));
-    showCount();
+  }
+
+  function fail(e) {
+    status.textContent = `${cfg.name}'s model list could not be loaded: ${e.message}`;
+    status.classList.add("form-err");
+    status.hidden = false;
+  }
+
+  function fetchFrom(p) {
+    status.textContent = `Loading ${cfg.name}'s models…`;
+    status.classList.remove("form-err");
+    status.hidden = false;
+    if (loadBtn) loadBtn.disabled = true;
+    return Promise.resolve(p).then((rows) => {
+      catalogue = rows || [];
+      offered = new Set(catalogue.map((m) => m.id.toLowerCase()));
+      if (!cfg.keepGone) {
+        for (const m of stored) if (!offered.has(m.id.toLowerCase())) selected.delete(m.id.toLowerCase());
+      }
+      loaded = true;
+      status.hidden = true;
+      draw();
+    }).catch(fail).finally(() => { if (loadBtn) loadBtn.disabled = false; });
   }
 
   search.addEventListener("input", draw);
   showCount();
-  api.openRouterModels().then((rows) => {
-    catalogue = rows || [];
-    offered = new Set(catalogue.map((m) => m.id.toLowerCase()));
-    status.hidden = true;
-    draw();
-  }).catch((e) => {
-    status.textContent = `OpenRouter's model list could not be loaded: ${e.message}`;
-    status.classList.add("form-err");
-  });
+  if (load) fetchFrom(load());
   // Selection order is insertion order, which the server keeps.
   return { root, ids: () => [...selected.values()] };
 }
 
-function openRouterModelsModal(c, root) {
+function selectionModelsModal(c, root) {
   const id = c.id || c.credential_id;
-  const picker = openRouterPicker(c.models || []);
+  const picker = modelPicker(c.provider, {
+    stored: c.models || [],
+    load: c.provider === "boundless" ? () => api.boundlessModels({ credential_id: id }) : api.openRouterModels,
+  });
   const err = el("p", { class: "form-err", role: "alert" });
   const m = modal({
     title: "Edit models",
@@ -1416,7 +1485,9 @@ function openRouterModelsModal(c, root) {
     wide: true,
     body: el("div", { class: "form" }, [
       picker.root,
-      el("p", { class: "field-help", text: "Unticking a model stops serving it; sessions using it must pick another model." }),
+      el("p", { class: "field-help", text: PICKERS[c.provider].keepGone
+        ? "Unticking a model stops serving it; sessions using it must pick another model."
+        : "Unticking a model stops serving it; sessions using it must pick another model. A model Boundless no longer offers as zero-retention starts unticked, so saving drops it unless you tick it again." }),
       err,
     ]),
     actions: [
@@ -1436,6 +1507,46 @@ function openRouterModelsModal(c, root) {
             render(root);
           } catch (e) {
             err.textContent = e.message || "Could not update models.";
+          } finally {
+            btn.disabled = false;
+          }
+        },
+      }),
+    ],
+  });
+  return m;
+}
+
+// replaceKeyModal swaps an OpenRouter or Boundless credential's key in place,
+// for a key that expired or was rotated.
+function replaceKeyModal(c, root) {
+  const id = c.id || c.credential_id;
+  const name = PICKERS[c.provider].name;
+  const input = el("input", { class: "input", type: "password", spellcheck: "false", autocomplete: "off", placeholder: "New API key" });
+  const err = el("p", { class: "form-err", role: "alert" });
+  const m = modal({
+    title: "Replace key",
+    subtitle: `A new ${name} key for ${c.label || id}. Its models, label, weight and conversations are kept.`,
+    body: el("div", { class: "form" }, [
+      field("API key", input, `Checked with ${name} for free before it is stored; the old key is discarded and the credential returns to active.`),
+      err,
+    ]),
+    actions: [
+      button("Cancel", { onClick: () => m.close() }),
+      button("Replace key", {
+        kind: "primary",
+        onClick: async (ev) => {
+          const btn = ev.currentTarget;
+          err.textContent = "";
+          if (!input.value.trim()) { err.textContent = "Enter the new API key."; return; }
+          btn.disabled = true;
+          try {
+            await api.replaceKey(id, input.value.trim());
+            m.close();
+            toast("Key replaced", "good");
+            render(root);
+          } catch (e) {
+            err.textContent = e.message || "Could not replace the key.";
           } finally {
             btn.disabled = false;
           }
