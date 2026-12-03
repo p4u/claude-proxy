@@ -156,8 +156,8 @@ func (h *Handler) serveOpenAIChat(w http.ResponseWriter, r *http.Request, start 
 			"proxy: model "+requested+" is not served by the OpenAI-compatible API; see GET "+OpenAIBasePath+"/models")
 		return
 	}
-	if prov == provider.OpenRouter && !openRouterSelected(list, wire) {
-		h.refuseUnselected(w, r, start, requested, int64(len(body)))
+	if provider.Get(prov).SelectedModels && !selectedModel(list, prov, wire) {
+		h.refuseUnselected(w, r, start, prov, requested, int64(len(body)))
 		return
 	}
 	if h.enforceUserLimit(w, r, start, int64(len(body))) {

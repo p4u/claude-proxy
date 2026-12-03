@@ -16,7 +16,6 @@ import (
 
 	"github.com/p4u/claude-proxy/internal/codexgateway"
 	"github.com/p4u/claude-proxy/internal/creds"
-	"github.com/p4u/claude-proxy/internal/openrouter"
 	"github.com/p4u/claude-proxy/internal/pool"
 	"github.com/p4u/claude-proxy/internal/provider"
 	"github.com/p4u/claude-proxy/internal/router"
@@ -130,16 +129,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// OpenRouter serves only the models an operator selected; anything else
-	// is refused here, before metering and before any credential is bound.
-	if needsSticky(r) && providerFor(r, body) == provider.OpenRouter {
+	// A SelectedModels provider serves only the models an operator selected;
+	// anything else is refused here, before metering and before any
+	// credential is bound.
+	if sel := providerFor(r, body); needsSticky(r) && provider.Get(sel).SelectedModels {
 		list, lerr := creds.List(r.Context(), h.db)
 		if lerr != nil {
 			http.Error(w, "proxy: "+lerr.Error(), http.StatusBadGateway)
 			return
 		}
-		if !openRouterSelected(list, stripPickerAlias(provider.WireModel(requestedModel))) {
-			h.refuseUnselected(w, r, start, requestedModel, int64(len(body)))
+		if !selectedModel(list, sel, stripPickerAlias(provider.WireModel(requestedModel))) {
+			h.refuseUnselected(w, r, start, sel, requestedModel, int64(len(body)))
 			return
 		}
 	}
@@ -733,8 +733,8 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, body []byte, r
 		}
 	}
 
-	// creditBooked marks an OpenRouter 402 already booked as out of credit: it
-	// rests the key and heals itself, so it must not start a suspension streak.
+	// creditBooked marks a prepaid key's 402 already booked as out of credit:
+	// it rests the key and heals itself, so it must not start a suspension streak.
 	creditBooked := false
 	if resp.StatusCode == http.StatusTooManyRequests {
 		retryAt, retrySource := parseRetryAfter(resp.Header.Get("Retry-After"))
@@ -764,15 +764,16 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, body []byte, r
 				"rl_requests_reset", resp.Header.Get("Anthropic-Ratelimit-Requests-Reset"),
 			)
 		}()
-	} else if resp.StatusCode == http.StatusPaymentRequired && up.ID == provider.OpenRouter && r.Method == http.MethodPost &&
+	} else if resp.StatusCode == http.StatusPaymentRequired && up.PrepaidCredit && r.Method == http.MethodPost &&
 		(r.URL.Path == "/v1/messages" || r.URL.Path == OpenAIBasePath+"/chat/completions") {
-		// Out of credit. OpenRouter also sends 402 for one request costing
-		// more than what is left; the key is nearly empty either way.
-		retryAt := time.Now().Add(openRouterCreditCooldown)
+		// Out of credit or allowance. OpenRouter also sends 402 for one
+		// request costing more than what is left; the key is nearly empty
+		// either way.
+		retryAt := time.Now().Add(prepaidCreditCooldown)
 		_ = creds.MarkLimited(r.Context(), h.db, cred.ID, retryAt)
-		openrouter.Forget(cred.ID)
+		forgetCredit(up.ID, cred.ID)
 		creditBooked = true
-		h.log.Warn("upstream 402; marked credential limited",
+		h.log.Warn("upstream 402; marked credential limited", "provider", string(up.ID),
 			"cred", cred.ID, "label", cred.Label, "retry_after", retryAt.Format(time.RFC3339))
 	} else if resp.StatusCode == http.StatusOK {
 		_ = creds.MarkSuccess(r.Context(), h.db, cred.ID, generation, started)
@@ -823,9 +824,11 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, body []byte, r
 			result.errorType = failure.errorType
 			// A 429 was already booked as a limit above.
 			if resp.StatusCode != http.StatusTooManyRequests {
-				// An OpenRouter 403 describes the prompt (moderation) or the
-				// key's own spending limit, never an account an operator must clear.
-				streak := generation && !creditBooked && (up.ID != provider.OpenRouter || resp.StatusCode != http.StatusForbidden)
+				// A prepaid key's 402 or 403 describes its credit, its plan or
+				// the prompt (moderation), never an account an operator must clear.
+				prepaidRefusal := up.PrepaidCredit &&
+					(resp.StatusCode == http.StatusPaymentRequired || resp.StatusCode == http.StatusForbidden)
+				streak := generation && !creditBooked && !prepaidRefusal
 				h.noteUpstreamError(r.Context(), cred, up, streak, resp.StatusCode, failure)
 			}
 		}

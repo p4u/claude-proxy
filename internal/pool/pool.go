@@ -245,9 +245,9 @@ func (p *Pool) bindOnce(ctx context.Context, convID string, prov provider.ID, sc
 			}
 			// A child binding has no user switch, so it leaves a pin cooling
 			// down after a 429 for an active credential, if there is one. So
-			// does an OpenRouter pin: any key serves any model, and a key out
-			// of credit would otherwise answer 402 on every turn.
-			limitedMove := (family != "" || prov == provider.OpenRouter) && !saturated && limitedNow(c, time.Now())
+			// does a prepaid-key pin: any key serves any selected model, and a
+			// key out of credit would otherwise answer 402 on every turn.
+			limitedMove := (family != "" || provider.Get(prov).PrepaidCredit) && !saturated && limitedNow(c, time.Now())
 			if (saturated || limitedMove) && !accountBound {
 				pick := p.pickActiveLocked
 				if limitedMove {

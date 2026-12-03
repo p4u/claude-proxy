@@ -236,6 +236,21 @@ type Provider struct {
 	// ignored and no other endpoint can be chosen, so the key is only ever
 	// sent to its own vendor.
 	FixedEndpoint bool
+
+	// SelectedModels: the catalogue is the union of the models stored on the
+	// provider's active and limited keys, and only those are served; any other
+	// model gets a local 404. Per-user limits count output tokens alone, so an
+	// open route would let any user spend the key on any model.
+	SelectedModels bool
+
+	// PrepaidCredit: a 402 on a generation request rests the key for ten
+	// minutes, a 402 or 403 never starts a suspension streak, and a pin on a
+	// limited key moves to an active key of the same provider.
+	PrepaidCredit bool
+
+	// Strip1MSuffix: the upstream rejects a trailing "[1m]", so WireModel
+	// removes it.
+	Strip1MSuffix bool
 }
 
 // ErrorsDescribeCredential reports whether an upstream error can be blamed on
@@ -409,9 +424,12 @@ var registry = []Provider{
 		AdvertisePrefix: "claude-or-",
 		// The catalogue is the operator's selection stored on each key, not
 		// the upstream's /v1/models (over 400 entries).
-		HasModelsAPI: false,
-		Augment1M:    true,
-		OpenAIChat:   true,
+		HasModelsAPI:   false,
+		Augment1M:      true,
+		OpenAIChat:     true,
+		SelectedModels: true,
+		PrepaidCredit:  true,
+		Strip1MSuffix:  true,
 	},
 }
 
@@ -623,8 +641,7 @@ func WireModel(model string) string {
 		}
 		if p.AliasOnly && len(m) > len(p.AdvertisePrefix) && strings.HasPrefix(m, p.AdvertisePrefix) {
 			wire := model[len(p.AdvertisePrefix):]
-			// OpenRouter rejects the suffixed name; Privatemode accepts it.
-			if p.ID == OpenRouter && len(wire) > 4 && strings.EqualFold(wire[len(wire)-4:], "[1m]") {
+			if p.Strip1MSuffix && len(wire) > 4 && strings.EqualFold(wire[len(wire)-4:], "[1m]") {
 				wire = wire[:len(wire)-4]
 			}
 			return wire
