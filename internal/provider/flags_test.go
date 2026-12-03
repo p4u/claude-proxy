@@ -5,7 +5,7 @@ import "testing"
 // AC1: the shared prepaid-key rules are flags, set only on the providers that
 // are configured with a key and a model selection.
 func TestSelectionFlags(t *testing.T) {
-	flagged := map[ID]bool{OpenRouter: true}
+	flagged := map[ID]bool{OpenRouter: true, Boundless: true}
 	for _, p := range All() {
 		want := flagged[p.ID]
 		if p.SelectedModels != want || p.PrepaidCredit != want || p.Strip1MSuffix != want {

@@ -54,6 +54,9 @@ const (
 	// OpenRouter is openrouter.ai: one API key serves any model of its
 	// catalogue, billed per token against the key's credit.
 	OpenRouter ID = "openrouter"
+	// Boundless is the Boundless inference API (boundless.network): a key
+	// serves its team's plan, billed against the plan allowance and credit.
+	Boundless ID = "boundless"
 )
 
 // ContextWindow assigns an input window to models whose ID starts with Prefix.
@@ -267,6 +270,10 @@ const PrivatemodeSidecarURL = "http://privatemode-proxy:8080"
 // or /v1/chat/completions; a base ending in /api/v1 would double the version.
 const OpenRouterBaseURL = "https://openrouter.ai/api"
 
+// BoundlessBaseURL is Boundless's inference API root. forward() appends
+// /v1/messages or /v1/chat/completions.
+const BoundlessBaseURL = "https://api.inference.boundless.network"
+
 var registry = []Provider{
 	{
 		ID:            Anthropic,
@@ -430,6 +437,25 @@ var registry = []Provider{
 		SelectedModels: true,
 		PrepaidCredit:  true,
 		Strip1MSuffix:  true,
+	},
+	{
+		ID:            Boundless,
+		Name:          "Boundless",
+		BaseURL:       BoundlessBaseURL,
+		FixedEndpoint: true,
+		// Any Boundless ID after the alias; its native IDs (z-ai/glm-…)
+		// would collide with other routes.
+		AliasOnly:       true,
+		AdvertisePrefix: "claude-boundless-",
+		// The catalogue is the operator's selection of zero-retention
+		// models, stored on each key.
+		HasModelsAPI:    false,
+		Augment1M:       true,
+		OpenAIChat:      true,
+		NoPromptCapture: true,
+		SelectedModels:  true,
+		PrepaidCredit:   true,
+		Strip1MSuffix:   true,
 	},
 }
 
