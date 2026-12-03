@@ -216,6 +216,8 @@ func (s *Server) serveAuthenticatedAPI(w http.ResponseWriter, r *http.Request, r
 		s.handlePlugins(w, r, strings.TrimPrefix(rest, "/plugins"))
 	case rest == "/openrouter/models" && r.Method == http.MethodGet:
 		s.handleOpenRouterModels(w, r)
+	case rest == "/boundless/models" && r.Method == http.MethodPost:
+		s.handleBoundlessModels(w, r)
 	default:
 		writeErr(w, http.StatusNotFound, "not found")
 	}

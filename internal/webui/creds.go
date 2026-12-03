@@ -138,6 +138,25 @@ func (s *Server) credAction(w http.ResponseWriter, r *http.Request, id, action s
 		})
 	case action == "models" && r.Method == http.MethodPost:
 		s.setCustomModels(w, r, id)
+	case action == "key" && r.Method == http.MethodPost:
+		// Replace key: a new key for an OpenRouter or Boundless credential,
+		// which keeps its models, label, weight and pins. Never echoed.
+		var body struct {
+			APIKey string `json:"api_key"`
+		}
+		if err := decodeJSON(w, r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		c, err := ingest.ReplaceKey(ctx, s.db, id, body.APIKey)
+		switch {
+		case errors.Is(err, creds.ErrNotFound):
+			writeErr(w, http.StatusNotFound, err.Error())
+		case err != nil:
+			writeErr(w, http.StatusBadRequest, err.Error())
+		default:
+			writeJSON(w, map[string]any{"ok": true, "id": c.ID, "status": string(c.Status)})
+		}
 	case action == "weight" && r.Method == http.MethodPost:
 		var body struct {
 			Weight int `json:"weight"`

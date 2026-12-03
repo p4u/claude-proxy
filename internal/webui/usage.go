@@ -97,6 +97,8 @@ type usageCurrent struct {
 	Metered *meteredUsage `json:"metered,omitempty"`
 	// Credit is an OpenRouter key's spend and limit, when a reading exists.
 	Credit *creditView `json:"credit,omitempty"`
+	// BoundlessCredit is a Boundless key's plan and credit, when read.
+	BoundlessCredit *boundlessCreditView `json:"boundless_credit,omitempty"`
 }
 
 // meteredByCredential sums request_log over a rolling window, per credential.
@@ -152,7 +154,7 @@ func (s *Server) handleUsageCurrent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	credits := openRouterCredits(ctx, list)
+	credits, blCredits := prepaidCredits(ctx, list)
 
 	now := time.Now()
 	out := make([]usageCurrent, 0, len(list))
@@ -211,6 +213,7 @@ func (s *Server) handleUsageCurrent(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		uc.Credit = credits[c.ID]
+		uc.BoundlessCredit = blCredits[c.ID]
 		// Selection scoring mirrors the pool exactly, urgency included. With
 		// no snapshot the pcts are 0 and the reset unknown → rooms 1,
 		// urgency 0 → score = weight (the pool's bootstrap headroom). An
