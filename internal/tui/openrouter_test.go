@@ -84,11 +84,11 @@ func TestAddOpenRouterKeyFlow(t *testing.T) {
 		t.Fatalf("char limit left at %d", m.input.CharLimit)
 	}
 
-	// Other sk- keys still infer MiMo and get the endpoint prompt.
+	// tp- keys still infer MiMo and get the endpoint prompt.
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")})
 	enter(m, "")
-	enter(m, "sk-mimo-key")
+	enter(m, "tp-mimo-key")
 	if m.inputKind != inputAPIKeyEndpoint || m.pendingProvider != provider.MiMo {
-		t.Fatalf("sk- key: kind %v provider %q", m.inputKind, m.pendingProvider)
+		t.Fatalf("tp- key: kind %v provider %q", m.inputKind, m.pendingProvider)
 	}
 }

@@ -174,9 +174,9 @@ func (m *model) handleCredKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "p": // import a new credential by pasting JSON
 		m.startPaste()
 		return m, nil
-	case "k": // add a static API-key credential (GLM / MiMo / Privatemode / OpenRouter)
+	case "k": // add a static API-key credential (GLM / MiMo / Privatemode / OpenRouter / Boundless)
 		m.pendingProvider = ""
-		m.startInput(inputAPIKeyProvider, "Provider [glm|mimo|privatemode|openrouter] (blank = detect from key): ", "")
+		m.startInput(inputAPIKeyProvider, "Provider [glm|mimo|privatemode|openrouter|boundless] (blank = detect from key): ", "")
 		return m, nil
 	}
 
@@ -335,11 +335,11 @@ func (m *model) submitInput() (tea.Model, tea.Cmd) {
 		return m, m.importCred(file, label)
 	case inputAPIKeyProvider:
 		switch p := provider.ID(strings.ToLower(val)); p {
-		case "", provider.GLM, provider.MiMo, provider.Privatemode, provider.OpenRouter:
+		case "", provider.GLM, provider.MiMo, provider.Privatemode, provider.OpenRouter, provider.Boundless:
 			m.pendingProvider = p
 		default:
 			m.resetInput()
-			m.status, m.isErr = "unknown provider "+val+" — use glm, mimo, privatemode or openrouter", true
+			m.status, m.isErr = "unknown provider "+val+" — use glm, mimo, privatemode, openrouter or boundless", true
 			return m, nil
 		}
 		m.startInput(inputAPIKey, "API key: ", "")
@@ -353,14 +353,19 @@ func (m *model) submitInput() (tea.Model, tea.Cmd) {
 		p := m.pendingProvider
 		if p == "" {
 			// Inferred from the key's own prefix: OpenRouter keys start with
-			// "sk-or-", MiMo Token Plan keys with "tp-" or "sk-", Z.AI keys
-			// with neither. Privatemode keys carry no marker, so they must be
-			// named in the previous step.
+			// "sk-or-", MiMo Token Plan keys with "tp-", Z.AI keys with no
+			// prefix. A bare "sk-" key may be MiMo's or Boundless's, and MiMo
+			// verifies a key by sending it to Xiaomi, so it is refused here
+			// rather than guessed. Privatemode keys carry no marker either.
 			switch {
 			case strings.HasPrefix(val, "sk-or-"):
 				p = provider.OpenRouter
-			case strings.HasPrefix(val, "tp-") || strings.HasPrefix(val, "sk-"):
+			case strings.HasPrefix(val, "tp-"):
 				p = provider.MiMo
+			case strings.HasPrefix(val, "sk-"):
+				m.resetInput()
+				m.status, m.isErr = "this key could be MiMo or Boundless; name the provider", true
+				return m, nil
 			default:
 				p = provider.GLM
 			}
