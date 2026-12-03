@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/p4u/claude-proxy/internal/boundless"
 	"github.com/p4u/claude-proxy/internal/creds"
 	"github.com/p4u/claude-proxy/internal/openrouter"
 	"github.com/p4u/claude-proxy/internal/provider"
@@ -41,6 +42,8 @@ func forgetCredit(p provider.ID, credID string) {
 	switch p {
 	case provider.OpenRouter:
 		openrouter.Forget(credID)
+	case provider.Boundless:
+		boundless.Forget(credID)
 	}
 }
 
