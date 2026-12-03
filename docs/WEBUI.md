@@ -199,7 +199,15 @@ value claims.
   (USD; `limit_usd`/`remaining_usd` absent for a key without a limit,
   `expires_at` for one without expiry). Read from OpenRouter's `GET /key`,
   cached 60 s; the handler waits at most 2 s and a slower fetch fills the cache
-  for the next poll, so a card shows the last reading or none. Codex rows (`provider: "codex"`) carry OpenAI's
+  for the next poll, so a card shows the last reading or none. Boundless rows
+  whose status is active or limited add `boundless_credit` when a reading
+  exists: `{balance_usd, key_limit_usd?, key_spent_usd, plan?: {name,
+  allowance_usd, used_usd, left_usd, percent, period_end?, status},
+  checked_at}` (USD; `key_limit_usd` absent for a key without a budget, `plan`
+  absent when `/v1/credits` reports none or its allowance is not positive,
+  `period_end` (RFC 3339) absent when unknown). Read from Boundless's `GET
+  /v1/credits`, cached 60 s, fetched concurrently with the OpenRouter
+  readings under the same 2 s budget. Display only. Codex rows (`provider: "codex"`) carry OpenAI's
   plan name in `subscription_type` (`team`, `prolite`, …) and only the windows
   OpenAI enforces: `seven_day_scoped` is never present, and a plan without a
   5-hour limit (`prolite`) sets `five_hour.absent: true`, which the UI reads
@@ -216,7 +224,7 @@ value claims.
 ### Credential management (wraps `internal/creds`, `internal/ingest`)
 - `GET /api/credentials` → extended `credView` (reuse fields from `internal/admin`),
   including `provider` (`anthropic` | `glm` | `mimo` | `codex` | `gemini` |
-  `privatemode` | `custom` | `custom_openai`), optional `rate_limit_tier`, and `has_usage_api`. The latter is
+  `privatemode` | `openrouter` | `boundless` | `custom` | `custom_openai`), optional `rate_limit_tier`, and `has_usage_api`. The latter is
   false for providers publishing no utilization endpoint; the UI uses it to hide
   the usage meters, the expiry date and the OAuth-only row actions (Refresh,
   Update tokens) rather than showing 0% and a synthetic far-future date.
@@ -247,8 +255,13 @@ value claims.
   `privatemode` (verified through the privatemode-proxy sidecar), or
   `openrouter` with `models: ["<openrouter id>", …]` (`ingest.ImportOpenRouterKey`:
   verified free at OpenRouter's `GET /key`, IDs resolved against its
-  catalogue, response may carry `warning` for a key with no credit left).
-  `models` for another provider, or an `endpoint` for OpenRouter, is `400`.
+  catalogue, response may carry `warning` for a key with no credit left), or
+  `boundless` with `models` (`ingest.ImportBoundlessKey`: verified free at
+  Boundless's `GET /v1/credits`, IDs resolved against the key's zero-retention
+  catalogue, a bare alias to its namespaced twin; `warning` for a key with no
+  allowance or credit left). `models` for another provider ("models are only
+  accepted for OpenRouter and Boundless keys"), or an `endpoint` for a
+  fixed-endpoint provider, is `400`.
   `endpoint` is a short name from the provider's endpoint list (`sgp`, `ams`,
   `cn`, `payg`, `global`) or a full `https://` URL; empty selects the provider
   default. Verified before storing with a live `max_tokens:1 POST /v1/messages`
@@ -286,10 +299,30 @@ value claims.
   model picker, fetched by the server (cached 1 h):
   `[{id, name, context_length, max_output, prompt_usd_per_mtok,
   completion_usd_per_mtok}]`. `502` with the error when it cannot be fetched.
+- `POST /api/boundless/models` `{api_key}` or `{credential_id}` (exactly one;
+  both or neither → `400`) → the key's zero-retention catalogue with tool
+  calling, in the shape of `/api/openrouter/models` (`name` is the ID,
+  `max_output` 0, `context_length` 0 when unknown). `credential_id`: unknown →
+  `404`; not a Boundless credential → `400 "not a Boundless credential"`,
+  checked before any outbound call. Boundless rejecting the key → `400
+  "Boundless rejected the API key"`; any other upstream failure → `502`. The
+  key travels only in the body, is trimmed, and is never echoed or logged.
+- `POST /api/credentials/{id}/key` `{api_key}` → *Replace key* for an
+  OpenRouter or Boundless credential (`ingest.ReplaceKey`): the key is checked
+  for free, then written in one transaction that sets `active` and clears the
+  cooldown, suspension and error streak; models, label, weight, counters and
+  conversation bindings are kept. `{ok, id, status}`, never the key. `400`
+  for another provider, a blank, duplicate or rejected key (and a
+  provisioning/expired OpenRouter key), and also when the provider's free
+  key check cannot be reached (nothing is changed; try again); `404`
+  unknown id.
 - `POST /api/credentials/{id}/models` `{models:[{id,display_name?,context_window?,max_output?}]}`
-  → for an OpenRouter key: only each `id` is read; IDs are resolved against
-  the catalogue as at add time, a stored ID OpenRouter no longer offers is
-  kept with its stored metadata, at least one is required. Otherwise:
+  → for an OpenRouter or Boundless key: only each `id` is read; IDs are
+  resolved against the catalogue as at add time (Boundless: the key's own), a
+  stored ID the catalogue no longer offers is kept with its stored metadata
+  when sent again, at least one is required. The UI lists such a model ticked
+  for OpenRouter and unticked for Boundless, so saving drops it unless it is
+  ticked again. Otherwise:
   replace a custom host's declared model list after creation
   (`creds.SetModels`): rename an id, set a context window the probe could not
   discover, or add/remove entries. Ids are trimmed and must be non-empty and

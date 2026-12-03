@@ -54,6 +54,9 @@ const (
 	// OpenRouter is openrouter.ai: one API key serves any model of its
 	// catalogue, billed per token against the key's credit.
 	OpenRouter ID = "openrouter"
+	// Boundless is the Boundless inference API (boundless.network): a key
+	// serves its team's plan, billed against the plan allowance and credit.
+	Boundless ID = "boundless"
 )
 
 // ContextWindow assigns an input window to models whose ID starts with Prefix.
@@ -236,6 +239,21 @@ type Provider struct {
 	// ignored and no other endpoint can be chosen, so the key is only ever
 	// sent to its own vendor.
 	FixedEndpoint bool
+
+	// SelectedModels: the catalogue is the union of the models stored on the
+	// provider's active and limited keys, and only those are served; any other
+	// model gets a local 404. Per-user limits count output tokens alone, so an
+	// open route would let any user spend the key on any model.
+	SelectedModels bool
+
+	// PrepaidCredit: a 402 on a generation request rests the key for ten
+	// minutes, a 402 or 403 never starts a suspension streak, and a pin on a
+	// limited key moves to an active key of the same provider.
+	PrepaidCredit bool
+
+	// Strip1MSuffix: the upstream rejects a trailing "[1m]", so WireModel
+	// removes it.
+	Strip1MSuffix bool
 }
 
 // ErrorsDescribeCredential reports whether an upstream error can be blamed on
@@ -251,6 +269,10 @@ const PrivatemodeSidecarURL = "http://privatemode-proxy:8080"
 // OpenRouterBaseURL is OpenRouter's API root. forward() appends /v1/messages
 // or /v1/chat/completions; a base ending in /api/v1 would double the version.
 const OpenRouterBaseURL = "https://openrouter.ai/api"
+
+// BoundlessBaseURL is Boundless's inference API root. forward() appends
+// /v1/messages or /v1/chat/completions.
+const BoundlessBaseURL = "https://api.inference.boundless.network"
 
 var registry = []Provider{
 	{
@@ -409,9 +431,31 @@ var registry = []Provider{
 		AdvertisePrefix: "claude-or-",
 		// The catalogue is the operator's selection stored on each key, not
 		// the upstream's /v1/models (over 400 entries).
-		HasModelsAPI: false,
-		Augment1M:    true,
-		OpenAIChat:   true,
+		HasModelsAPI:   false,
+		Augment1M:      true,
+		OpenAIChat:     true,
+		SelectedModels: true,
+		PrepaidCredit:  true,
+		Strip1MSuffix:  true,
+	},
+	{
+		ID:            Boundless,
+		Name:          "Boundless",
+		BaseURL:       BoundlessBaseURL,
+		FixedEndpoint: true,
+		// Any Boundless ID after the alias; its native IDs (z-ai/glm-…)
+		// would collide with other routes.
+		AliasOnly:       true,
+		AdvertisePrefix: "claude-boundless-",
+		// The catalogue is the operator's selection of zero-retention
+		// models, stored on each key.
+		HasModelsAPI:    false,
+		Augment1M:       true,
+		OpenAIChat:      true,
+		NoPromptCapture: true,
+		SelectedModels:  true,
+		PrepaidCredit:   true,
+		Strip1MSuffix:   true,
 	},
 }
 
@@ -623,8 +667,7 @@ func WireModel(model string) string {
 		}
 		if p.AliasOnly && len(m) > len(p.AdvertisePrefix) && strings.HasPrefix(m, p.AdvertisePrefix) {
 			wire := model[len(p.AdvertisePrefix):]
-			// OpenRouter rejects the suffixed name; Privatemode accepts it.
-			if p.ID == OpenRouter && len(wire) > 4 && strings.EqualFold(wire[len(wire)-4:], "[1m]") {
+			if p.Strip1MSuffix && len(wire) > 4 && strings.EqualFold(wire[len(wire)-4:], "[1m]") {
 				wire = wire[:len(wire)-4]
 			}
 			return wire

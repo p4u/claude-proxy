@@ -101,8 +101,8 @@ func ImportKey(ctx context.Context, db *store.DB, p provider.ID, label, plan, ap
 	if p == provider.Codex || p == provider.Gemini {
 		return nil, fmt.Errorf("%s subscriptions are managed through OAuth", provider.Get(p).Name)
 	}
-	if p == provider.OpenRouter {
-		return nil, fmt.Errorf("%s keys are added with their model selection — use the OpenRouter flow", provider.Get(p).Name)
+	if pr := provider.Get(p); pr.SelectedModels {
+		return nil, fmt.Errorf("%s keys are added with their model selection — use the %s flow", pr.Name, pr.Name)
 	}
 
 	dup, err := creds.HasAccessToken(ctx, db, apiKey)

@@ -58,7 +58,7 @@ func TestOpenRouterFixedEndpoint(t *testing.T) {
 		t.Errorf("ResolveEndpoint(\"\") = %q, %v", got, err)
 	}
 	for _, p := range All() {
-		if p.FixedEndpoint != (p.ID == OpenRouter) {
+		if p.FixedEndpoint != (p.ID == OpenRouter || p.ID == Boundless) {
 			t.Errorf("%s: FixedEndpoint = %v", p.ID, p.FixedEndpoint)
 		}
 	}

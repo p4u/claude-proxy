@@ -26,17 +26,15 @@ func ImportOpenRouterKey(ctx context.Context, db *store.DB, label, apiKey string
 	if !hasNonBlank(modelIDs) {
 		return nil, "", errNoOpenRouterModels
 	}
-	if err := checkDuplicateKey(ctx, db, apiKey); err != nil {
+	if err := checkDuplicateKey(ctx, db, apiKey, provider.OpenRouter); err != nil {
 		return nil, "", err
 	}
 	info, err := openrouter.CheckKey(ctx, apiKey)
-	switch {
-	case err != nil:
+	if err == nil {
+		err = usableOpenRouterKey(info)
+	}
+	if err != nil {
 		return nil, "", err
-	case info.Provisioning:
-		return nil, "", errors.New("OpenRouter provisioning keys cannot run inference")
-	case !info.ExpiresAt.IsZero() && !info.ExpiresAt.After(time.Now()):
-		return nil, "", errors.New("the OpenRouter key has expired")
 	}
 	// Without the catalogue's windows a 1M model would be advertised as 200K,
 	// so the add fails rather than storing bare IDs.
@@ -56,6 +54,26 @@ func ImportOpenRouterKey(ctx context.Context, db *store.DB, label, apiKey string
 		warning = "the OpenRouter key has no credit left; its requests fail until it is topped up"
 	}
 	return c, warning, nil
+}
+
+// usableOpenRouterKey refuses keys that can never run inference.
+func usableOpenRouterKey(info openrouter.KeyInfo) error {
+	switch {
+	case info.Provisioning:
+		return errors.New("OpenRouter provisioning keys cannot run inference")
+	case !info.ExpiresAt.IsZero() && !info.ExpiresAt.After(time.Now()):
+		return errors.New("the OpenRouter key has expired")
+	}
+	return nil
+}
+
+// checkOpenRouterKey verifies a key at /key, for free, as at add time.
+func checkOpenRouterKey(ctx context.Context, apiKey string) error {
+	info, err := openrouter.CheckKey(ctx, apiKey)
+	if err != nil {
+		return err
+	}
+	return usableOpenRouterKey(info)
 }
 
 // ResolveOpenRouterModels maps selected IDs onto OpenRouter's tool-capable
@@ -101,8 +119,8 @@ func ResolveOpenRouterModels(ctx context.Context, ids []string, stored []creds.M
 }
 
 // CheckCustomModelAliases refuses custom-host model IDs whose advertised name
-// starts with an alias-only prefix (claude-or-, claude-pm-): ForModel would
-// send that name to OpenRouter or Privatemode instead of the host.
+// starts with an alias-only prefix (claude-or-, claude-boundless-,
+// claude-pm-): ForModel would send that name to that provider, not the host.
 func CheckCustomModelAliases(p provider.ID, models []creds.Model) error {
 	for _, m := range models {
 		id := strings.TrimSpace(m.ID)
@@ -114,8 +132,8 @@ func CheckCustomModelAliases(p provider.ID, models []creds.Model) error {
 }
 
 // checkDuplicateKey is provider-blind, but names a custom-host copy of the key
-// so an operator moving it to OpenRouter knows what to delete.
-func checkDuplicateKey(ctx context.Context, db *store.DB, apiKey string) error {
+// so an operator moving it to provider p knows what to delete.
+func checkDuplicateKey(ctx context.Context, db *store.DB, apiKey string, p provider.ID) error {
 	list, err := creds.List(ctx, db)
 	if err != nil {
 		return fmt.Errorf("duplicate check: %w", err)
@@ -125,7 +143,8 @@ func checkDuplicateKey(ctx context.Context, db *store.DB, apiKey string) error {
 			continue
 		}
 		if c.Provider == provider.Custom || c.Provider == provider.CustomOpenAI {
-			return fmt.Errorf("that API key is already stored as custom host %s (%s); delete it first to add the key as OpenRouter", c.Label, c.ID)
+			return fmt.Errorf("that API key is already stored as custom host %s (%s); delete it first to add the key as %s",
+				c.Label, c.ID, provider.Get(p).Name)
 		}
 		return errors.New("that API key is already in the pool")
 	}

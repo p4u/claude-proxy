@@ -19,9 +19,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/p4u/claude-proxy/internal/modelmeta"
 	"github.com/p4u/claude-proxy/internal/provider"
 )
 
@@ -29,7 +28,6 @@ const (
 	catalogueCap = 8 << 20
 	keyBodyCap   = 64 << 10
 	catalogueTTL = time.Hour
-	maxIDBytes   = 256
 	maxNameRunes = 200
 )
 
@@ -193,7 +191,7 @@ func parseEntry(raw json.RawMessage) (Model, bool) {
 		return Model{}, false
 	}
 	var id string
-	if json.Unmarshal(e["id"], &id) != nil || !validID(id) || strings.HasSuffix(id, ":batch") {
+	if json.Unmarshal(e["id"], &id) != nil || !modelmeta.ValidID(id) || strings.HasSuffix(id, ":batch") {
 		return Model{}, false
 	}
 	var params []string
@@ -215,7 +213,7 @@ func parseEntry(raw json.RawMessage) (Model, bool) {
 	m := Model{ID: id, ContextLength: intField(e["context_length"])}
 	var name string
 	_ = json.Unmarshal(e["name"], &name)
-	if m.Name = cleanText(name, maxNameRunes); m.Name == "" {
+	if m.Name = modelmeta.CleanText(name, maxNameRunes); m.Name == "" {
 		m.Name = id
 	}
 	var top map[string]json.RawMessage
@@ -228,44 +226,6 @@ func parseEntry(raw json.RawMessage) (Model, bool) {
 		m.CompletionPrice = perMillion(pricing["completion"])
 	}
 	return m, true
-}
-
-// validID keeps IDs that are safe to store, route and print.
-func validID(id string) bool {
-	if id == "" || len(id) > maxIDBytes || !utf8.ValidString(id) {
-		return false
-	}
-	for _, r := range id {
-		if unicode.IsControl(r) || unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) {
-			return false
-		}
-	}
-	return true
-}
-
-// cleanText drops control characters, collapses whitespace runs to one space
-// and truncates to limit runes: names reach terminals, not only the browser.
-func cleanText(s string, limit int) string {
-	var b strings.Builder
-	space := false
-	for _, r := range s {
-		switch {
-		case unicode.IsSpace(r):
-			space = b.Len() > 0
-		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == utf8.RuneError:
-		default:
-			if space {
-				b.WriteByte(' ')
-				space = false
-			}
-			b.WriteRune(r)
-		}
-	}
-	out := b.String()
-	if utf8.RuneCountInString(out) > limit {
-		out = strings.TrimRight(string([]rune(out)[:limit]), " ")
-	}
-	return out
 }
 
 func intField(raw json.RawMessage) int {
@@ -356,7 +316,7 @@ func parseKeyInfo(body []byte) (KeyInfo, error) {
 	}
 	var reset, expires string
 	if json.Unmarshal(d["limit_reset"], &reset) == nil {
-		k.LimitReset = cleanText(reset, 32)
+		k.LimitReset = modelmeta.CleanText(reset, 32)
 	}
 	if json.Unmarshal(d["expires_at"], &expires) == nil {
 		if t, err := time.Parse(time.RFC3339, expires); err == nil {

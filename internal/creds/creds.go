@@ -666,6 +666,42 @@ func MarkError(ctx context.Context, db *store.DB, id string) error {
 
 var ErrNotFound = errors.New("credential not found")
 
+// ErrDuplicateKey is ReplaceKey finding the key on another credential.
+var ErrDuplicateKey = errors.New("that API key is already stored on another credential")
+
+// ReplaceKey swaps a key credential's API key and returns it to service, in
+// one transaction: the key must not be stored on another credential, and the
+// status, cooldown, suspension and error streak are cleared. Models, label,
+// weight, counters and conversation bindings are untouched.
+func ReplaceKey(ctx context.Context, db *store.DB, id, accessToken string) error {
+	return store.Retry(ctx, func() error {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		var dup int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM credentials WHERE access_token=? AND id<>?`, accessToken, id).Scan(&dup); err != nil {
+			return err
+		}
+		if dup > 0 {
+			return ErrDuplicateKey
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE credentials
+			SET access_token=?, status='active', retry_after=NULL, status_reason='', status_since=0,
+			    error_streak=0, error_streak_kind='', error_streak_since=0
+			WHERE id=?`, accessToken, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		return tx.Commit()
+	})
+}
+
 // HasOATMarker is a sanity check for subscription OAuth tokens.
 func HasOATMarker(token string) bool {
 	return strings.Contains(token, "sk-ant-oat")

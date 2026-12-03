@@ -138,6 +138,25 @@ func (s *Server) credAction(w http.ResponseWriter, r *http.Request, id, action s
 		})
 	case action == "models" && r.Method == http.MethodPost:
 		s.setCustomModels(w, r, id)
+	case action == "key" && r.Method == http.MethodPost:
+		// Replace key: a new key for an OpenRouter or Boundless credential,
+		// which keeps its models, label, weight and pins. Never echoed.
+		var body struct {
+			APIKey string `json:"api_key"`
+		}
+		if err := decodeJSON(w, r, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		c, err := ingest.ReplaceKey(ctx, s.db, id, body.APIKey)
+		switch {
+		case errors.Is(err, creds.ErrNotFound):
+			writeErr(w, http.StatusNotFound, err.Error())
+		case err != nil:
+			writeErr(w, http.StatusBadRequest, err.Error())
+		default:
+			writeJSON(w, map[string]any{"ok": true, "id": c.ID, "status": string(c.Status)})
+		}
 	case action == "weight" && r.Method == http.MethodPost:
 		var body struct {
 			Weight int `json:"weight"`
@@ -235,17 +254,17 @@ func (s *Server) setCustomModels(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	var models []creds.Model
-	switch c.Provider {
-	case provider.Custom, provider.CustomOpenAI:
+	switch {
+	case c.Provider == provider.Custom || c.Provider == provider.CustomOpenAI:
 		models, err = validateCustomModels(c.Provider, body.Models)
-	case provider.OpenRouter:
-		// Only the IDs count: names and windows come from OpenRouter's
+	case provider.Get(c.Provider).SelectedModels:
+		// Only the IDs count: names and windows come from the provider's
 		// catalogue, so the browser cannot misstate a context window.
 		ids := make([]string, 0, len(body.Models))
 		for _, m := range body.Models {
 			ids = append(ids, m.ID)
 		}
-		models, err = ingest.ResolveOpenRouterModels(ctx, ids, c.Models)
+		models, err = ingest.ResolveSelectedModels(ctx, c, ids)
 	default:
 		writeErr(w, http.StatusBadRequest, "provider "+string(c.Provider)+" has no editable model list")
 		return
@@ -421,12 +440,17 @@ func (s *Server) addKeyCred(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if provider.ID(body.Provider) == provider.OpenRouter {
-		s.addOpenRouterKey(w, r, body.Label, body.APIKey, body.Endpoint, body.Models, body.Weight)
+	p := provider.ID(body.Provider)
+	if pr := provider.Get(p); pr.FixedEndpoint && strings.TrimSpace(body.Endpoint) != "" {
+		writeErr(w, http.StatusBadRequest, pr.Name+" has a fixed endpoint")
+		return
+	}
+	if provider.Get(p).SelectedModels {
+		s.addSelectedKey(w, r, p, body.Label, body.APIKey, body.Models, body.Weight)
 		return
 	}
 	if len(body.Models) > 0 {
-		writeErr(w, http.StatusBadRequest, "models are only accepted for OpenRouter keys")
+		writeErr(w, http.StatusBadRequest, "models are only accepted for OpenRouter and Boundless keys")
 		return
 	}
 	c, err := ingest.ImportKey(r.Context(), s.db,
@@ -441,14 +465,10 @@ func (s *Server) addKeyCred(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// addOpenRouterKey adds an OpenRouter key with its model selection. The
-// endpoint is fixed, so a non-empty one is refused rather than ignored.
-func (s *Server) addOpenRouterKey(w http.ResponseWriter, r *http.Request, label, apiKey, endpoint string, models []string, weight int) {
-	if strings.TrimSpace(endpoint) != "" {
-		writeErr(w, http.StatusBadRequest, provider.Get(provider.OpenRouter).Name+" has a fixed endpoint")
-		return
-	}
-	c, warning, err := ingest.ImportOpenRouterKey(r.Context(), s.db, label, apiKey, models, weight)
+// addSelectedKey adds a key of a SelectedModels provider with its model
+// selection.
+func (s *Server) addSelectedKey(w http.ResponseWriter, r *http.Request, p provider.ID, label, apiKey string, models []string, weight int) {
+	c, warning, err := ingest.ImportSelectedKey(r.Context(), s.db, p, label, apiKey, models, weight)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return

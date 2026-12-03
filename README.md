@@ -70,8 +70,8 @@ to keep them alive.
 - **Multiple providers** — Anthropic subscriptions, OpenAI-compatible custom
   hosts, [Z.AI GLM](https://docs.z.ai/devpack/tool/claude) coding plans, and
   [Xiaomi MiMo](https://mimo.mi.com/docs/en-US/tokenplan/integration/claudecode)
-  token plans, Privatemode and [OpenRouter](https://openrouter.ai) keys in one
-  pool. Their models appear in Claude Code's `/model` picker and are
+  token plans, Privatemode, [OpenRouter](https://openrouter.ai) and
+  [Boundless](https://boundless.network) keys in one pool. Their models appear in Claude Code's `/model` picker and are
   selectable transparently.
 - **Sticky binding** — each Claude Code conversation pins to a single credential (the binding is persisted across restarts); a long-lived pin may move to a substantially better-provisioned Anthropic subscription after an API header notice; `REBALANCE_SESSIONS=0` disables it.
 - **Usage-aware weighted selection** for new conversations: each credential's score combines its configured weight with its live 7-day usage headroom and how close that window is to resetting, and a credential that has hit either the 5h or the 7d limit is excluded entirely. Default weights: `max`/`team`/`enterprise` = 5, `pro` = 1.
@@ -531,6 +531,46 @@ them again after rolling forward. If an old image ran with an active
 OpenRouter key, rotate the key at OpenRouter. A revert of this change pushed
 to main is such a deploy (CI, `:latest`, Watchtower, automatic): remove the
 OpenRouter credentials first, then push the revert.
+
+## Boundless
+
+A [Boundless](https://boundless.network) key serves the models you tick for
+it, billed against its team's plan allowance and then its credit. Only
+zero-retention models with tool calling are offered. The endpoint is fixed
+(`https://api.inference.boundless.network`); you supply the key and the models.
+
+```bash
+echo "$BL_KEY" | claude-proxy creds boundless-models --search glm     # the key's models, context, prices
+echo "$BL_KEY" | claude-proxy creds add-key --provider boundless \
+  --model <id-from-the-list> --label boundless-team
+```
+
+The web UI's *Add credential → Boundless* loads the key's models after you
+enter it (*Load models*), and *Edit models* on the key's card changes the
+selection later. The TUI's `k` accepts `boundless` and asks for model IDs; the
+provider must be named, because a bare `sk-` key could be MiMo's or Boundless's
+(the TUI no longer guesses MiMo for it). The key is checked with Boundless's
+free `GET /v1/credits`, so adding it spends nothing.
+
+- Claude Code sees `claude-boundless-<id>` (with a `[1m]` row for 1M-token
+  models); OpenAI clients see `boundless/<id>` on `/openai/v1`.
+- Only ticked models are served; any other model gets a local `404`.
+- Prompts sent through Boundless are **never stored** by this proxy; token
+  counts are still recorded.
+- A key that runs out of allowance and credit (`402`) rests for 10 minutes;
+  its conversations move to another active Boundless key. Every key in the
+  pool serves every ticked model, so use keys of one team and plan.
+- The Subscriptions page shows the plan allowance (used of allowance, reset
+  date), the credit balance and the key budget, next to the metered tokens.
+- **Keys expire** 1 to 90 days after they are created (create 90-day keys).
+  An expired key turns the credential `revoked`; *Replace key* on its card, or
+  `echo "$NEW_KEY" | claude-proxy creds replace-key <id>`, swaps in a new key
+  and keeps the models, label, weight and conversations. Replace key works
+  for OpenRouter keys too.
+
+**Rollback:** as for OpenRouter, an older image does not know `boundless`.
+Before deploying an older image, or pushing a revert, delete every Boundless
+and OpenRouter credential (`creds rm <id>`) and add them again afterwards.
 
 ## OpenAI-compatible API
 

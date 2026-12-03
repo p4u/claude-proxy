@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/p4u/claude-proxy/internal/admin"
+	"github.com/p4u/claude-proxy/internal/boundless"
 	"github.com/p4u/claude-proxy/internal/claudioapi"
 	"github.com/p4u/claude-proxy/internal/codexgateway"
 	"github.com/p4u/claude-proxy/internal/creds"
@@ -61,6 +62,12 @@ Usage:
                                    [--key KEY] [--label NAME] [--weight N]
                                                  # fixed endpoint; models from openrouter-models
   claude-proxy creds openrouter-models [--search TEXT]   # OpenRouter models with tool calling
+  claude-proxy creds add-key       --provider boundless --model ID [--model ID]...
+                                   [--key KEY] [--label NAME] [--weight N]
+                                                 # fixed endpoint; models from boundless-models
+  claude-proxy creds boundless-models [--search TEXT] [--id CRED]
+                                                 # a key's zero-retention models; key on stdin
+  claude-proxy creds replace-key <id> [--key KEY]   # new key for an OpenRouter or Boundless credential
   claude-proxy creds update <id>   --from FILE   # replace tokens from a fresh login
   claude-proxy creds export        [--db PATH]   # JSONL to stdout
   claude-proxy creds import-bulk   [--db PATH]   # JSONL from stdin
@@ -426,7 +433,7 @@ func runTUI(args []string) {
 
 func runCreds(args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "creds: missing subcommand (import|add-key|openrouter-models|add-custom|set-endpoint|update|export|import-bulk|list|usage|usage-history|disable|enable|rm|refresh|set-weight)")
+		fmt.Fprintln(os.Stderr, "creds: missing subcommand (import|add-key|openrouter-models|boundless-models|replace-key|add-custom|set-endpoint|update|export|import-bulk|list|usage|usage-history|disable|enable|rm|refresh|set-weight)")
 		os.Exit(2)
 	}
 	ctx := context.Background()
@@ -437,6 +444,10 @@ func runCreds(args []string) {
 		credsAddKey(ctx, args[1:])
 	case "openrouter-models":
 		credsOpenRouterModels(ctx, args[1:])
+	case "boundless-models":
+		credsBoundlessModels(ctx, args[1:])
+	case "replace-key":
+		credsReplaceKey(ctx, args[1:])
 	case "set-endpoint":
 		credsSetEndpoint(ctx, args[1:])
 	case "add-custom":
@@ -529,14 +540,14 @@ func addKey(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	fs := flag.NewFlagSet("creds add-key", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dbPath := fs.String("db", "./proxy.db", "sqlite database path")
-	prov := fs.String("provider", string(provider.GLM), "provider id (glm, mimo, privatemode or openrouter)")
+	prov := fs.String("provider", string(provider.GLM), "provider id (glm, mimo, privatemode, openrouter or boundless)")
 	key := fs.String("key", "", "API key (omit to read from stdin)")
 	label := fs.String("label", "", "display label (defaults to the provider id)")
 	plan := fs.String("plan", "", "plan tier label, e.g. lite|pro|max (display only)")
 	endpoint := fs.String("endpoint", "", "endpoint name (e.g. sgp|ams|cn) or full https:// URL; empty = provider default")
 	weight := fs.Int("weight", 0, "selection weight (0 = provider default)")
 	var models multiFlag
-	fs.Var(&models, "model", "OpenRouter model ID to serve (repeatable; --provider openrouter only)")
+	fs.Var(&models, "model", "model ID to serve (repeatable; --provider openrouter or boundless only)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -544,12 +555,12 @@ func addKey(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		return 2
 	}
 	p := provider.ID(*prov)
-	if p == provider.OpenRouter && strings.TrimSpace(*endpoint) != "" {
+	if provider.Get(p).FixedEndpoint && strings.TrimSpace(*endpoint) != "" {
 		fmt.Fprintf(stderr, "add-key: %s has a fixed endpoint\n", provider.Get(p).Name)
 		return 2
 	}
-	if p != provider.OpenRouter && len(models) > 0 {
-		fmt.Fprintln(stderr, "add-key: --model is only for --provider openrouter")
+	if !provider.Get(p).SelectedModels && len(models) > 0 {
+		fmt.Fprintln(stderr, "add-key: --model is only for --provider openrouter or boundless")
 		return 2
 	}
 
@@ -574,8 +585,8 @@ func addKey(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	defer db.Close()
 
 	fmt.Fprintf(stderr, "verifying key with %s...\n", provider.Get(p).Name)
-	if p == provider.OpenRouter {
-		c, warning, err := ingest.ImportOpenRouterKey(ctx, db, *label, apiKey, models, *weight)
+	if provider.Get(p).SelectedModels {
+		c, warning, err := ingest.ImportSelectedKey(ctx, db, p, *label, apiKey, models, *weight)
 		if err != nil {
 			fmt.Fprintf(stderr, "add-key: %v\n", err)
 			return 1
@@ -629,6 +640,133 @@ func openRouterModels(ctx context.Context, args []string, stdout, stderr io.Writ
 		}
 		fmt.Fprintf(stdout, "%-56s  %9d  %8d  %10.2f  %10.2f\n", m.ID, m.ContextLength, m.MaxOutput, m.PromptPrice, m.CompletionPrice)
 	}
+	return 0
+}
+
+// credsBoundlessModels lists the zero-retention models with tool calling a
+// Boundless key may select, the IDs creds add-key --provider boundless
+// --model accepts.
+func credsBoundlessModels(ctx context.Context, args []string) {
+	if code := boundlessModels(ctx, args, os.Stdin, os.Stdout, os.Stderr); code != 0 {
+		os.Exit(code)
+	}
+}
+
+// boundlessModels is credsBoundlessModels with its streams injected. The
+// catalogue is per key: the key comes from stdin, or with --id from a stored
+// Boundless credential, never from another provider's.
+func boundlessModels(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("creds boundless-models", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dbPath := fs.String("db", "./proxy.db", "sqlite database path")
+	id := fs.String("id", "", "use the key of this Boundless credential instead of stdin")
+	search := fs.String("search", "", "show only models whose ID contains TEXT")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	var key string
+	if *id != "" {
+		db, err := store.Open(*dbPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "open db %s: %v\n", *dbPath, err)
+			return 1
+		}
+		c, err := creds.Get(ctx, db, *id)
+		db.Close()
+		if err != nil {
+			fmt.Fprintf(stderr, "boundless-models: %v\n", err)
+			return 1
+		}
+		if provider.Get(c.Provider).ID != provider.Boundless {
+			fmt.Fprintf(stderr, "boundless-models: %s is not a Boundless credential\n", *id)
+			return 2
+		}
+		key = c.AccessToken
+	} else {
+		// A terminal on stdin would block silently waiting for a key.
+		if f, ok := stdin.(*os.File); ok && isTerminal(f) {
+			fmt.Fprintln(stderr, "boundless-models: pipe the key on stdin or pass --id")
+			return 2
+		}
+		raw, err := io.ReadAll(stdin)
+		if err != nil {
+			fmt.Fprintf(stderr, "boundless-models: read stdin: %v\n", err)
+			return 1
+		}
+		if key = strings.TrimSpace(string(raw)); key == "" {
+			fmt.Fprintln(stderr, "boundless-models: pipe the key on stdin or pass --id")
+			return 2
+		}
+	}
+	list, err := boundless.Catalogue(ctx, key)
+	if err != nil {
+		fmt.Fprintf(stderr, "boundless-models: %v\n", err)
+		return 1
+	}
+	needle := strings.ToLower(strings.TrimSpace(*search))
+	fmt.Fprintf(stdout, "%-56s  %9s  %8s  %10s  %10s\n", "ID", "CONTEXT", "OUTPUT", "$IN/MTOK", "$OUT/MTOK")
+	for _, m := range list {
+		if needle != "" && !strings.Contains(strings.ToLower(m.ID), needle) {
+			continue
+		}
+		fmt.Fprintf(stdout, "%-56s  %9d  %8d  %10.2f  %10.2f\n", m.ID, m.ContextLength, m.MaxOutput, m.PromptPrice, m.CompletionPrice)
+	}
+	return 0
+}
+
+// credsReplaceKey gives an OpenRouter or Boundless credential a new key,
+// keeping its models, label, weight, counters and conversation pins.
+func credsReplaceKey(ctx context.Context, args []string) {
+	if code := replaceKey(ctx, args, os.Stdin, os.Stdout, os.Stderr); code != 0 {
+		os.Exit(code)
+	}
+}
+
+// replaceKey is credsReplaceKey with its streams injected.
+func replaceKey(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	// Positional first, flags after, as for set-endpoint.
+	if len(args) < 1 || strings.HasPrefix(args[0], "-") {
+		fmt.Fprintln(stderr, "usage: creds replace-key <id> [--key KEY] [--db PATH]   # key on stdin when --key is omitted")
+		return 2
+	}
+	fs := flag.NewFlagSet("creds replace-key", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dbPath := fs.String("db", "./proxy.db", "sqlite database path")
+	key := fs.String("key", "", "new API key (omit to read from stdin)")
+	if err := fs.Parse(args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	apiKey := strings.TrimSpace(*key)
+	if apiKey == "" {
+		raw, err := io.ReadAll(stdin)
+		if err != nil {
+			fmt.Fprintf(stderr, "replace-key: read stdin: %v\n", err)
+			return 1
+		}
+		apiKey = strings.TrimSpace(string(raw))
+	}
+	db, err := store.Open(*dbPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "open db %s: %v\n", *dbPath, err)
+		return 1
+	}
+	defer db.Close()
+	c, err := ingest.ReplaceKey(ctx, db, args[0], apiKey)
+	if err != nil {
+		fmt.Fprintf(stderr, "replace-key: %v\n", err)
+		if errors.Is(err, ingest.ErrKeyNotReplaceable) {
+			return 2
+		}
+		return 1
+	}
+	fmt.Fprintf(stdout, "replaced the key of %s  provider=%s  label=%s  status=%s  models=%d\n",
+		c.ID, c.Provider, c.Label, c.Status, len(c.Models))
 	return 0
 }
 

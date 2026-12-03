@@ -121,12 +121,19 @@ export const api = {
   updateCredSettings: (id, { label = "", weight } = {}) =>
     request("POST", `/credentials/${enc(id)}/settings`, { label, weight }),
   // Replace a custom-host credential's declared model list, or an OpenRouter
-  // key's selection (only each entry's id is read for OpenRouter).
+  // or Boundless key's selection (only each entry's id is read for those).
   updateCredModels: (id, models) =>
     request("POST", `/credentials/${enc(id)}/models`, { models }),
+  // Give an OpenRouter or Boundless credential a new API key; it keeps its
+  // models, label, weight and conversations.
+  replaceKey: (id, apiKey) => request("POST", `/credentials/${enc(id)}/key`, { api_key: apiKey }),
   // OpenRouter's tool-capable catalogue, fetched by the server: the dashboard
   // makes no third-party requests.
   openRouterModels: () => request("GET", "/openrouter/models"),
+  // A Boundless key's zero-retention catalogue. The catalogue is per key, so
+  // the body carries either the key being added ({api_key}) or a Boundless
+  // credential's ID ({credential_id}); never a URL parameter.
+  boundlessModels: (body) => request("POST", "/boundless/models", body),
   // Sidecar channels (CLIProxyAPI): "codex" for OpenAI Codex, "gemini" for
   // Google Gemini via Antigravity. Same endpoints under /api/<channel>/.
   sidecar: (ch) => ({
