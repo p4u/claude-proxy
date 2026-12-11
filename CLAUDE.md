@@ -93,7 +93,8 @@ Claude Code (ANTHROPIC_BASE_URL → proxy)
         catalogue becomes obfuscated when that header is forwarded
       → on 401: OAuth credential → RefreshRejected: refresh + retry once only
         if /api/oauth/profile also rejects the token, else relay upstream's 401;
-        API key → marked revoked immediately (nothing to refresh);
+        API key → marked revoked immediately (nothing to refresh), then
+        re-verified every 15 min and reactivated once it authenticates again;
         delegated-auth gateway (Codex sidecar) → relayed, status untouched
       → on 429: mark credential "limited", synthesize Retry-After if missing → pass 429 to client
       → on 200: heal "limited" → "active" immediately; a generation success also
@@ -870,6 +871,7 @@ shorten(agentID)`; see [Subagents on their own subscriptions](#subagents-on-thei
 ### Background Goroutines
 
 - **Credential Refresher** (`internal/creds/refresh.go`): every 60s refreshes only tokens whose `expires_at < now+5min`, logging failures and revocations; on an upstream 401 it refreshes and retries only after `/api/oauth/profile` confirms the token is dead (`RefreshRejected`)
+- **Revoked-key recheck** (`ingest.RecheckRevokedLoop`, 15 min): re-verifies each `revoked` API-key credential at its stored endpoint (free for OpenRouter/Boundless, one authenticated `max_tokens:1` generation elsewhere, custom hosts included; failures are not logged with the upstream text) and reactivates it on success (clearing `retry_after`), only if it is still `revoked`. A 401 can be temporary (account paused, out of credit); before this a Privatemode key stayed out of the pool for six weeks after one. OAuth logins (the refresher) and sidecar gateways are skipped; `suspended` and `disabled` still need an operator
 - **Pool Janitor** (`internal/pool/pool.go`): cleans up stale conversation→credential bindings
 - **Usage Poller** (`internal/usage/`): periodically fetches 5h/7d utilization per credential into `usage_history` (this feeds the selection score)
 - **Routing loop** (`pool.RoutingLoop`): drains the `routing_event` queue, prunes it, and records expiry shadow forecasts when `EXPIRY_POLICY=shadow`

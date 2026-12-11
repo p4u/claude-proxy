@@ -263,6 +263,7 @@ func runServe(args []string) {
 	logger.Info("weekly expiry policy configured", "mode", *expiryPolicy, "enforcement", false)
 
 	go usage.NewPoller(db, logger).Loop(ctx)
+	go ingest.RecheckRevokedLoop(ctx, db, logger, ingest.RecheckInterval)
 	go plugins.FollowLoop(ctx, db, plugins.NewResolver(), logger)
 
 	proxyH := proxy.New(db, p, r, logger)

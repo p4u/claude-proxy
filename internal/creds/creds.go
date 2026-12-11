@@ -506,6 +506,21 @@ func SetStatus(ctx context.Context, db *store.DB, id string, s Status) error {
 	return err
 }
 
+// Reactivate sets a revoked credential active, as SetStatus does, and clears a
+// leftover cooldown (a 429 before the 401) that would keep it out of new
+// bindings. Reports whether it was still revoked: an operator's change wins.
+func Reactivate(ctx context.Context, db *store.DB, id string) (bool, error) {
+	res, err := db.ExecContext(ctx, `UPDATE credentials
+		SET status='active', retry_after=NULL, status_reason='', status_since=0,
+		    error_streak=0, error_streak_kind='', error_streak_since=0
+		WHERE id=? AND status='revoked'`, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 // UpdateTokensWithSubscription atomically reconnects a credential and records
 // known subscription metadata. Absent values retain existing metadata, except
 // that a changed broad plan clears a stale tier when no replacement is supplied.
