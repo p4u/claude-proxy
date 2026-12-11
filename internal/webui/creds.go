@@ -49,6 +49,7 @@ type credView struct {
 	SuccessCount        int64  `json:"success_count"`
 	ErrorCount          int64  `json:"error_count"`
 	Weight              int    `json:"weight"`
+	HideStats           bool   `json:"hide_stats"`
 	ActiveConversations int    `json:"active_conversations"`
 
 	// LoginEndsAt (creds.LoginEndsAt) and RefreshDeadlineAt, RFC3339 UTC, are
@@ -176,6 +177,8 @@ func (s *Server) credAction(w http.ResponseWriter, r *http.Request, id, action s
 		var body struct {
 			Label  string `json:"label"`
 			Weight int    `json:"weight"`
+			// HideStats is optional: absent leaves the flag as it is.
+			HideStats *bool `json:"hide_stats"`
 		}
 		if err := decodeJSON(w, r, &body); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
@@ -190,7 +193,7 @@ func (s *Server) credAction(w http.ResponseWriter, r *http.Request, id, action s
 			writeErr(w, http.StatusBadRequest, "weight must be >= 1")
 			return
 		}
-		if err := setCredSettings(ctx, s.db, id, body.Label, body.Weight); err != nil {
+		if err := setCredSettings(ctx, s.db, id, body.Label, body.Weight, body.HideStats); err != nil {
 			if errors.Is(err, creds.ErrNotFound) {
 				writeErr(w, http.StatusNotFound, err.Error())
 				return
@@ -338,6 +341,12 @@ func (s *Server) listCreds(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// A failed read must not report false: the modal would save it back.
+	hidden, err := hiddenCreds(ctx, s.db)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	out := make([]credView, 0, len(list))
 	for _, c := range list {
 		// The sidecar gateway credentials (Codex, Gemini) are internal hops to
@@ -365,6 +374,7 @@ func (s *Server) listCreds(w http.ResponseWriter, r *http.Request) {
 			SuccessCount: c.SuccessCount,
 			ErrorCount:   c.ErrorCount,
 			Weight:       c.Weight,
+			HideStats:    hidden[c.ID],
 		}
 		if c.LastRequestAt != nil {
 			v.LastRequestAt = c.LastRequestAt.Format(time.RFC3339)
@@ -564,15 +574,37 @@ func (s *Server) listEndpoints(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, out)
 }
 
+// hiddenCreds returns the IDs of credentials hidden from stats.
+func hiddenCreds(ctx context.Context, db *store.DB) (map[string]bool, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id FROM credentials WHERE hide_stats=1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
 // setCredSettings atomically updates a credential's display label and selection
 // weight. label may be empty (clearing any previous label); weight must be >= 1.
-func setCredSettings(ctx context.Context, db *store.DB, id, label string, weight int) error {
+func setCredSettings(ctx context.Context, db *store.DB, id, label string, weight int, hideStats *bool) error {
 	var labelVal any = label
 	if label == "" {
 		labelVal = nil // store NULL so COALESCE returns "" on read
 	}
+	var hideVal any // NULL keeps the stored flag
+	if hideStats != nil {
+		hideVal = *hideStats
+	}
 	res, err := db.ExecContext(ctx,
-		`UPDATE credentials SET label=?, weight=? WHERE id=?`, labelVal, weight, id)
+		`UPDATE credentials SET label=?, weight=?, hide_stats=COALESCE(?, hide_stats) WHERE id=?`, labelVal, weight, hideVal, id)
 	if err != nil {
 		return err
 	}

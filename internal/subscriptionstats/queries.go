@@ -60,7 +60,8 @@ func (b *builder) readAll(ctx context.Context) error {
 		join = " LEFT JOIN credentials c ON c.id=r.credential_id"
 		targets = append(targets, &rowProvider)
 	}
-	rows, err := b.conn.QueryContext(ctx, query+` FROM request_log r`+join+` WHERE r.ts>=? AND r.ts<?`, b.report.From, b.report.To)
+	rows, err := b.conn.QueryContext(ctx, query+` FROM request_log r`+join+` WHERE r.ts>=? AND r.ts<?
+		AND COALESCE(r.credential_id,'') NOT IN (SELECT id FROM credentials WHERE hide_stats=1)`, b.report.From, b.report.To)
 	if err != nil {
 		return err
 	}
@@ -192,7 +193,7 @@ func accumulate(requests *int64, dst *Tokens, src Tokens) error {
 
 func (b *builder) readCredentials(ctx context.Context) (bool, error) {
 	rows, err := b.conn.QueryContext(ctx, `SELECT id,COALESCE(label,''),provider,COALESCE(subscription_type,''),COALESCE(rate_limit_tier,''),created_at
-		FROM credentials ORDER BY id LIMIT ?`, maxRows+1)
+		FROM credentials WHERE hide_stats=0 ORDER BY id LIMIT ?`, maxRows+1)
 	if err != nil {
 		return false, err
 	}

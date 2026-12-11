@@ -100,6 +100,10 @@ func bucketIndex(ts, from, dur int64, n int) int {
 	return idx
 }
 
+// statsShown drops rows of credentials hidden from stats (the settings modal's
+// "Hide from stats"). Appended to request_log and conversations queries.
+const statsShown = ` AND COALESCE(credential_id,'') NOT IN (SELECT id FROM credentials WHERE hide_stats=1)`
+
 type seriesRow struct {
 	ID        string  `json:"id"`
 	Label     string  `json:"label"`
@@ -143,7 +147,7 @@ func (s *Server) handleStatsSeries(w http.ResponseWriter, r *http.Request, _ str
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT ts, COALESCE(user_token_id,''), COALESCE(credential_id,''),
 		       status_code, input_tokens, output_tokens
-		FROM request_log WHERE ts >= ? AND ts < ?`, from, to)
+		FROM request_log WHERE ts >= ? AND ts < ?`+statsShown, from, to)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -267,7 +271,7 @@ func (s *Server) handleStatsLatency(w http.ResponseWriter, r *http.Request) {
 	n := bucketCount(r)
 
 	rows, err := s.db.QueryContext(r.Context(), `
-		SELECT ts, latency_ms FROM request_log WHERE ts >= ? AND ts < ?`, from, to)
+		SELECT ts, latency_ms FROM request_log WHERE ts >= ? AND ts < ?`+statsShown, from, to)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -345,11 +349,11 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
 		       COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_creation_tokens),0),
 		       COALESCE(SUM(latency_ms),0)
-		FROM request_log WHERE ts >= ? AND ts < ?`, from, to).
+		FROM request_log WHERE ts >= ? AND ts < ?`+statsShown, from, to).
 		Scan(&requests, &errors, &tin, &tout, &cacheRead, &cacheCreation, &latencySum)
 
 	var activeConvs, usersTotal int64
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM conversations WHERE status='active'`).Scan(&activeConvs)
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM conversations WHERE status='active'`+statsShown).Scan(&activeConvs)
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_tokens`).Scan(&usersTotal)
 
 	creds := map[string]int64{"total": 0, "active": 0, "limited": 0, "errored": 0}
@@ -408,7 +412,7 @@ func (s *Server) handleStatsTotals(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.QueryContext(r.Context(), `
 		SELECT ts, status_code, input_tokens, output_tokens,
 		       cache_read_tokens, cache_creation_tokens
-		FROM request_log WHERE ts >= ? AND ts < ?`, from, to)
+		FROM request_log WHERE ts >= ? AND ts < ?`+statsShown, from, to)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -472,7 +476,7 @@ func (s *Server) handleStatsSelection(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT created_at, credential_id FROM conversations
-		WHERE created_at >= ? AND created_at < ?`, from, to)
+		WHERE created_at >= ? AND created_at < ?`+statsShown, from, to)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

@@ -793,7 +793,7 @@ const DB = {
   "/credentials": () =>
     CREDS.map((c, i) => ({
       id: c.id, label: c.label, subscription_type: c.type, rate_limit_tier: c.tier || "", status: c.status, weight: c.weight,
-      provider: providerOf(c), has_usage_api: hasUsageAPI(c),
+      hide_stats: !!c.hide_stats, provider: providerOf(c), has_usage_api: hasUsageAPI(c),
       endpoint: endpointOf(c), endpoint_name: endpointNameOf(c),
       endpoint_editable: !hasUsageAPI(c) && providerOf(c) !== "openrouter" && providerOf(c) !== "boundless",
       models: c.models || [],
@@ -1104,6 +1104,7 @@ window.fetch = async (input, init = {}) => {
       if (!c) return json({ error: "not found" }, 404);
       c.label = b.label.trim();
       c.weight = b.weight;
+      if (typeof b.hide_stats === "boolean") c.hide_stats = b.hide_stats;
       return json({ ok: true, id: c.id, label: c.label, weight: c.weight });
     }
     const credentialAction = path.match(/^\/credentials\/([^/]+)(?:\/(enable|disable|weight|refresh))?$/);

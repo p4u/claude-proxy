@@ -118,8 +118,8 @@ export const api = {
     cancel: (session) => request("POST", "/credentials/oauth/cancel", { session }),
   },
   // Atomically update a credential's display label and selection weight.
-  updateCredSettings: (id, { label = "", weight } = {}) =>
-    request("POST", `/credentials/${enc(id)}/settings`, { label, weight }),
+  updateCredSettings: (id, { label = "", weight, hide_stats } = {}) =>
+    request("POST", `/credentials/${enc(id)}/settings`, { label, weight, hide_stats }),
   // Replace a custom-host credential's declared model list, or an OpenRouter
   // or Boundless key's selection (only each entry's id is read for those).
   updateCredModels: (id, models) =>

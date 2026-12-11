@@ -453,7 +453,7 @@ async function act(fn, okMsg, root) {
 }
 
 // ---------------------------------------------------------------------------
-// Edit settings modal — label and weight (atomic POST /credentials/{id}/settings)
+// Edit settings modal — label, weight and hide-from-stats (atomic POST /credentials/{id}/settings)
 // ---------------------------------------------------------------------------
 
 function editSettingsModal(c, root) {
@@ -468,6 +468,10 @@ function editSettingsModal(c, root) {
     id: weightInId, class: "input input--sm", type: "number",
     min: "1", max: "1000000", step: "1", value: String(c.weight ?? 1),
   });
+  const hideIn = el("input", { type: "checkbox", "aria-label": "Hide from stats" });
+  hideIn.checked = !!c.hide_stats;
+  const hideRow = field("Hide from stats", hideIn,
+    "Leave this credential's traffic out of the dashboard charts and the subscription-value page. Routing and user limits are unaffected.");
   const err = el("p", { class: "form-err", role: "alert" });
 
   const labelRow = field("Label", labelIn,
@@ -487,7 +491,7 @@ function editSettingsModal(c, root) {
     if (btn) btn.disabled = true;
     err.textContent = "";
     try {
-      await api.updateCredSettings(id, { label: labelIn.value.trim(), weight: w });
+      await api.updateCredSettings(id, { label: labelIn.value.trim(), weight: w, hide_stats: hideIn.checked });
       m.close();
       toast("Saved", "good");
       render(root);
@@ -505,7 +509,7 @@ function editSettingsModal(c, root) {
 
   const m = modal({
     title: "Edit credential",
-    body: el("div", { class: "form" }, [labelRow, weightRow, err]),
+    body: el("div", { class: "form" }, [labelRow, weightRow, hideRow, err]),
     actions: [
       button("Cancel", { onClick: () => m.close() }),
       button("Save", { kind: "primary", onClick: (ev) => save(ev.currentTarget) }),

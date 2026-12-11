@@ -127,6 +127,9 @@ func Open(path string) (*DB, error) {
 		`ALTER TABLE user_tokens ADD COLUMN spread_subagents INTEGER NOT NULL DEFAULT 1`,
 		// '' or the GitHub file a plugin follows (internal/plugins/follow.go).
 		`ALTER TABLE plugins ADD COLUMN follow TEXT NOT NULL DEFAULT ''`,
+		// 1 = the credential's traffic is left out of the dashboard and
+		// subscription-value stats (a local model, say). Routing and limits ignore it.
+		`ALTER TABLE credentials ADD COLUMN hide_stats INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := sdb.Exec(alter); err != nil && !isDuplicateColumn(err) {
 			_ = sdb.Close()

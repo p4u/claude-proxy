@@ -382,8 +382,14 @@ value claims.
   "Token still valid, nothing to refresh". `502` with the error on a failed
   refresh.
 - `POST /api/credentials/{id}/weight` `{weight}` (creds.SetWeight)
-- `POST /api/credentials/{id}/settings` `{label, weight}` → atomically edit the
-  native credential's display name and selection weight. Labels are trimmed,
+- `POST /api/credentials/{id}/settings` `{label, weight, hide_stats?}` → atomically edit the
+  native credential's display name, selection weight and, when `hide_stats` is
+  present, whether its traffic is left out of the dashboard (`/api/overview`,
+  `/api/stats/{requests,tokens,totals,latency,selection}`) and
+  `/api/stats/subscriptions`; `GET /api/credentials` reports it as
+  `hide_stats`. Routing, per-user limits, `/api/stats/users` and the
+  Subscriptions cards are unaffected. The flag lives on the credential, so a
+  deleted credential's past traffic shows again. Labels are trimmed,
   limited to 200 characters, and an empty label clears the name; weight is an
   integer ≥ 1. Returns `{ok,id,label,weight}` without tokens. `400` for invalid
   input, `404` for a missing credential, `409` for synthetic gateway rows.

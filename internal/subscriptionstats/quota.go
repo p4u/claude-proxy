@@ -322,7 +322,7 @@ func (b *builder) readObservations(ctx context.Context) (map[string][]observatio
 	currentLower := max(int64(0), b.report.AsOf-b.duration-resetTolerance)
 	columns := "u.credential_id,u.captured_at,u." + b.report.Window + "_pct,u." + b.report.Window + "_resets_at,u." + b.report.Window + "_observed,u.id AS observation_id"
 	selectRange := `SELECT ` + columns + ` FROM credentials c JOIN usage_history u ON u.credential_id=c.id
-		WHERE c.provider IN ('anthropic','') AND u.captured_at>=? AND u.captured_at<=?`
+		WHERE c.provider IN ('anthropic','') AND c.hide_stats=0 AND u.captured_at>=? AND u.captured_at<=?`
 	query := selectRange
 	var args []any
 	if historyUpper >= currentLower-1 {
@@ -349,7 +349,7 @@ func (b *builder) readObservations(ctx context.Context) (map[string][]observatio
 		query = `SELECT ` + columns + ` FROM credentials c JOIN usage_history u ON u.id=(
 			SELECT p.id FROM usage_history p WHERE p.credential_id=c.id AND p.captured_at<?
 			ORDER BY p.captured_at DESC,p.id DESC LIMIT 1)
-			WHERE c.provider IN ('anthropic','') AND (u.captured_at<? OR u.captured_at>?)
+			WHERE c.provider IN ('anthropic','') AND c.hide_stats=0 AND (u.captured_at<? OR u.captured_at>?)
 			ORDER BY c.id LIMIT ?`
 		if _, err := b.readObservationRows(ctx, result, query, []any{currentLower, historyLower, historyUpper, remaining + 1}, remaining); err != nil {
 			return nil, err
